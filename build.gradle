@@ -1,0 +1,34 @@
+plugins {
+	id 'java'
+	id 'checkstyle'
+}
+
+group = 'com.evpnc.consent'
+version = '0.0.1-SNAPSHOT'
+description = 'EV PnC roaming consent conformance testkit and Gherkin suite'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(26)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	testImplementation platform('org.junit:junit-bom:5.11.4')
+	testImplementation 'org.junit.jupiter:junit-jupiter'
+	testImplementation 'org.assertj:assertj-core:3.27.3'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+checkstyle {
+	toolVersion = '10.26.1'
+	maxWarnings = 0
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}

@@ -1,0 +1,115 @@
+package com.evpnc.consent.testkit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Verifies contract parity against {@code EV_PnC_Consent_contracts} (OpenAPI, AsyncAPI, JSON Schemas).
+ */
+class ContractParityTest {
+
+    private static final List<String> REQUIRED_TOPICS = List.of(
+            "ev.consent.grant-changed.v1",
+            "ev.consent.grant-event-logged.v1",
+            "ev.consent.decision-logged.v1",
+            "ev.consent.safeguard-changed.v1",
+            "ev.consent.notice-published.v1",
+            "ev.consent.rights-request-changed.v1",
+            "ev.consent.revocation-propagation.v1");
+
+    private static final List<String> REQUIRED_CLOUD_EVENTS_HEADERS = List.of(
+            "ce_id",
+            "ce_specversion",
+            "ce_type",
+            "ce_source",
+            "ce_time",
+            "ce_subject",
+            "traceparent",
+            "correlationid",
+            "dataclass",
+            "tenant_id");
+
+    private static final List<String> REQUIRED_SHARED_ENUMS = List.of(
+            "ROAMING_TOKEN_SYNC",
+            "TOKEN_UID",
+            "EMAID_CONTRACT_REF",
+            "GRANT_AND_SAFEGUARD_VALID",
+            "DATA_CATEGORY_NOT_CONSENTED",
+            "NO_VALID_SAFEGUARD",
+            "SAFEGUARD_SUSPENDED",
+            "GRANT_REVOKED",
+            "GRANT_EXPIRED");
+
+    @Test
+    void verifiesParityWithContractsRepositoryWhenAvailableAndLocalManifest() throws IOException {
+        Optional<Path> contractsRoot = resolveContractsRepo();
+        if (contractsRoot.isPresent()) {
+            Path root = contractsRoot.get();
+            String asyncApi = Files.readString(
+                    root.resolve("asyncapi/roaming-consent-events-v1.yaml"),
+                    StandardCharsets.UTF_8);
+            String openApi = Files.readString(
+                    root.resolve("openapi/consent-v1.yaml"),
+                    StandardCharsets.UTF_8);
+            String decisionSchema = Files.readString(
+                    root.resolve("schemas/decision.schema.json"),
+                    StandardCharsets.UTF_8);
+            String receiptSchema = Files.readString(
+                    root.resolve("schemas/consent-receipt.schema.json"),
+                    StandardCharsets.UTF_8);
+            String auditSchema = Files.readString(
+                    root.resolve("schemas/audit-record.schema.json"),
+                    StandardCharsets.UTF_8);
+
+            for (String topic : REQUIRED_TOPICS) {
+                assertThat(asyncApi).contains(topic);
+            }
+            for (String header : REQUIRED_CLOUD_EVENTS_HEADERS) {
+                assertThat(asyncApi).contains(header);
+            }
+            assertThat(asyncApi).contains("urn:evpnc:service:consent-registry");
+            assertThat(asyncApi).contains("urn:evpnc:service:consent-decision");
+
+            for (String symbol : REQUIRED_SHARED_ENUMS) {
+                assertThat(openApi).contains(symbol);
+            }
+            assertThat(openApi).contains("ProblemDetails");
+            assertThat(openApi).contains("/v1/decisions/evaluate");
+            assertThat(decisionSchema).contains("ttlSeconds", "failClosed", "PERMIT", "DENY");
+            assertThat(receiptSchema).contains("ISO/IEC TS 27560", "jws");
+            assertThat(auditSchema).contains("prevHash", "recordHash", "wormAnchor");
+        }
+
+        // Always verify bundled k6 load test and testkit invariant registry parity even in isolated CI.
+        Path k6Script = Path.of("load/pdp-load.k6.js");
+        assertThat(Files.isRegularFile(k6Script)).isTrue();
+        String k6Content = Files.readString(k6Script, StandardCharsets.UTF_8);
+        assertThat(k6Content).contains("1000", "2000", "p(95)<50", "/v1/decisions:evaluate");
+        assertThat(InvariantRegistry.REQUIRED_SET).hasSize(31);
+    }
+
+    private static Optional<Path> resolveContractsRepo() {
+        String configured = System.getProperty("evpnc.contracts.dir");
+        if (configured != null && !configured.isBlank()) {
+            Path p = Path.of(configured);
+            if (Files.isDirectory(p)) {
+                return Optional.of(p);
+            }
+        }
+        for (Path candidate : List.of(
+                Path.of("../EV_PnC_Consent_contracts"),
+                Path.of("/Users/alicopur/.cache/pnc-build/EV_PnC_Consent_contracts"))) {
+            if (Files.isDirectory(candidate) && Files.isRegularFile(candidate.resolve("openapi/consent-v1.yaml"))) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
+    }
+}
