@@ -2,27 +2,46 @@ package com.evpnc.consent.testkit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * JUnit 5 conformance harness executing all 4 Gherkin {@code .feature} files covering all 31 {@code RC-*} invariants.
+ * Single JUnit 5 conformance harness executing all 4 {@code features/*.feature} files (31 {@code RC-*} invariants)
+ * and the verbatim {@code features/evpnc/*.feature} MVP scenarios through {@link GherkinStepExecutor}.
  */
 class GherkinConformanceTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
     private static final List<String> REQUIRED_FEATURE_FILES = List.of(
             "consent_lifecycle.feature",
             "roaming_decision_gate.feature",
             "revocation_propagation_sla.feature",
             "data_subject_rights.feature");
+
+    private static final List<String> MVP_EVPNC_FEATURE_FILES = List.of(
+            "01_consented_charging_session.feature",
+            "02_consent_grant_revoke_propagation.feature",
+            "03_contract_onboarding_pnc.feature",
+            "04_guest_adhoc_charge_afir.feature");
+
+    private static final Map<String, Map<String, Object>> CUCUMBER_FEATURES =
+            Collections.synchronizedMap(new LinkedHashMap<>());
 
     @Test
     void fourFeatureFilesCoverAllThirtyOneInvariants() throws IOException {
@@ -48,6 +67,31 @@ class GherkinConformanceTest {
         assertThat(coveredTags).containsExactlyInAnyOrderElementsOf(InvariantRegistry.REQUIRED_SET);
     }
 
+    @Test
+    void evpncMvpFeaturesParseCleanlyWithExpectedV01AndTotalCounts() throws IOException {
+        Path evpncDir = Path.of("features/evpnc");
+        assertThat(Files.isDirectory(evpncDir)).isTrue();
+
+        int expandedTotal = 0;
+        int v01Count = 0;
+        for (String fileName : MVP_EVPNC_FEATURE_FILES) {
+            Path path = evpncDir.resolve(fileName);
+            assertThat(Files.isRegularFile(path)).as("Missing EV PnC feature %s", fileName).isTrue();
+            FeatureParser.FeatureDocument doc = FeatureParser.parse(path);
+            assertThat(doc.featureTags()).contains("mvp", "evpnc");
+            for (FeatureParser.ScenarioSpec sc : doc.scenarios()) {
+                expandedTotal++;
+                assertThat(sc.tags()).anyMatch(t -> t.matches("^(p0|p1|p2)$"));
+                assertThat(sc.tags()).anyMatch(t -> t.matches("^mvp-v\\d+\\.\\d+$"));
+                if (sc.tags().contains("mvp-v0.1")) {
+                    v01Count++;
+                }
+            }
+        }
+        assertThat(expandedTotal).isEqualTo(13);
+        assertThat(v01Count).isEqualTo(2);
+    }
+
     @TestFactory
     Stream<DynamicTest> executeAllGherkinScenarios() throws IOException {
         Path featuresDir = Path.of("features");
@@ -63,6 +107,87 @@ class GherkinConformanceTest {
                 }));
             }
         }
+
+        String targetMvpVersion = System.getProperty("evpnc.mvp.version", "0.1");
+        int targetVersionKey = versionKey(targetMvpVersion);
+        Path evpncDir = featuresDir.resolve("evpnc");
+        for (String fileName : MVP_EVPNC_FEATURE_FILES) {
+            FeatureParser.FeatureDocument doc = FeatureParser.parse(evpncDir.resolve(fileName));
+            Map<String, Object> featEntry = registerCucumberFeature(doc);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> elements = (List<Map<String, Object>>) featEntry.get("elements");
+
+            for (FeatureParser.ScenarioSpec scenario : doc.scenarios()) {
+                String scVersion = scenario.tags().stream()
+                        .filter(t -> t.startsWith("mvp-v"))
+                        .map(t -> t.substring("mvp-v".length()))
+                        .findFirst()
+                        .orElse("99.0");
+                if (versionKey(scVersion) <= targetVersionKey) {
+                    String tags = String.join(",", scenario.tags());
+                    String displayName = "evpnc/" + fileName + " [" + tags + "] " + scenario.name();
+                    builder.add(DynamicTest.dynamicTest(displayName, () -> {
+                        boolean passed = false;
+                        try {
+                            GherkinStepExecutor executor = new GherkinStepExecutor();
+                            executor.executeScenario(scenario);
+                            passed = true;
+                        } finally {
+                            elements.add(toCucumberElement(scenario, passed ? "passed" : "failed"));
+                        }
+                    }));
+                } else {
+                    elements.add(toCucumberElement(scenario, "skipped"));
+                }
+            }
+        }
         return builder.build();
+    }
+
+    @AfterAll
+    static void writeCucumberJsonReport() throws IOException {
+        if (CUCUMBER_FEATURES.isEmpty()) {
+            return;
+        }
+        Path out = Path.of("build/reports/cucumber/cucumber.json");
+        Files.createDirectories(out.getParent());
+        MAPPER.writeValue(out.toFile(), new ArrayList<>(CUCUMBER_FEATURES.values()));
+    }
+
+    private static Map<String, Object> registerCucumberFeature(FeatureParser.FeatureDocument doc) {
+        return CUCUMBER_FEATURES.computeIfAbsent("features/evpnc/" + doc.fileName(), uri -> {
+            Map<String, Object> f = new LinkedHashMap<>();
+            f.put("id", doc.fileName());
+            f.put("uri", uri);
+            f.put("name", doc.title());
+            f.put("keyword", "Feature");
+            f.put("tags", doc.featureTags().stream().map(t -> Map.of("name", "@" + t)).toList());
+            f.put("elements", Collections.synchronizedList(new ArrayList<>()));
+            return f;
+        });
+    }
+
+    private static Map<String, Object> toCucumberElement(FeatureParser.ScenarioSpec sc, String stepStatus) {
+        Map<String, Object> el = new LinkedHashMap<>();
+        el.put("type", "scenario");
+        el.put("keyword", "Scenario");
+        el.put("name", sc.name());
+        el.put("tags", sc.tags().stream().map(t -> Map.of("name", "@" + t)).toList());
+        List<Map<String, Object>> steps = new ArrayList<>();
+        for (String step : sc.steps()) {
+            Map<String, Object> s = new LinkedHashMap<>();
+            s.put("name", step);
+            s.put("result", Map.of("status", stepStatus));
+            steps.add(s);
+        }
+        el.put("steps", steps);
+        return el;
+    }
+
+    private static int versionKey(String v) {
+        String[] parts = v.split("\\.");
+        int major = parts.length > 0 ? Integer.parseInt(parts[0]) : 0;
+        int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+        return major * 1000 + minor;
     }
 }

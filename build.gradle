@@ -1,6 +1,7 @@
 plugins {
 	id 'java'
 	id 'checkstyle'
+	id 'jacoco'
 }
 
 group = 'com.evpnc.consent'
@@ -18,6 +19,19 @@ repositories {
 }
 
 dependencies {
+	implementation platform('org.testcontainers:testcontainers-bom:2.0.5')
+	implementation 'org.testcontainers:testcontainers'
+	implementation 'org.testcontainers:testcontainers-postgresql'
+	implementation 'org.testcontainers:testcontainers-kafka'
+	implementation 'org.postgresql:postgresql:42.7.15'
+	implementation 'org.apache.kafka:kafka-clients:4.3.1'
+	implementation 'redis.clients:jedis:7.4.1'
+	implementation 'org.wiremock:wiremock-standalone:3.9.1'
+	implementation 'com.fasterxml.jackson.core:jackson-databind:2.21.4'
+	implementation platform('org.junit:junit-bom:5.11.4')
+	implementation 'org.junit.jupiter:junit-jupiter'
+	implementation 'org.assertj:assertj-core:3.27.3'
+
 	testImplementation platform('org.junit:junit-bom:5.11.4')
 	testImplementation 'org.junit.jupiter:junit-jupiter'
 	testImplementation 'org.assertj:assertj-core:3.27.3'
@@ -26,9 +40,58 @@ dependencies {
 
 checkstyle {
 	toolVersion = '10.26.1'
+	maxErrors = 0
 	maxWarnings = 0
+}
+
+jacoco {
+	toolVersion = '0.8.16'
 }
 
 tasks.named('test') {
 	useJUnitPlatform()
+	systemProperty 'evpnc.mvp.version', System.getProperty('evpnc.mvp.version', '0.1')
+	systemProperty 'evpnc.contracts.dir', System.getProperty('evpnc.contracts.dir', '')
+	systemProperty 'evpnc.hubcontracts.dir', System.getProperty('evpnc.hubcontracts.dir', '')
+	finalizedBy tasks.named('jacocoTestReport')
+}
+
+tasks.named('jacocoTestReport') {
+	dependsOn tasks.named('test')
+	reports {
+		xml.required = true
+		html.required = true
+	}
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+	dependsOn tasks.named('jacocoTestReport')
+	violationRules {
+		rule {
+			limit {
+				counter = 'LINE'
+				value = 'COVEREDRATIO'
+				minimum = 0.85
+			}
+		}
+	}
+}
+
+tasks.register('score', JavaExec) {
+	group = 'verification'
+	description = 'Computes EV PnC MVP shippability score from Cucumber JSON and gates.json'
+	dependsOn tasks.named('test')
+	classpath = sourceSets.main.runtimeClasspath
+	mainClass = 'com.evpnc.consent.testkit.ShippabilityScoreCalculator'
+	args(
+			'--gates', 'gates.json',
+			'--md', 'build/reports/score/score.md',
+			'--json', 'build/reports/score/score.json',
+			'build/reports/cucumber/cucumber.json'
+	)
+}
+
+tasks.named('check') {
+	dependsOn tasks.named('jacocoTestCoverageVerification')
+	dependsOn tasks.named('score')
 }

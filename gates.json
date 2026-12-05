@@ -1,0 +1,15 @@
+{
+  "_doc": "Release gates per family for ShippabilityScoreCalculator / score.py. Refreshed from CI across EV_PnC_Consent_* and MVP repos.",
+  "opf":   {"ci_green": true,  "coverage_85": true,  "no_critical_dependabot": true,
+            "evidence": "MVP repos consent-auth-service, retail-data-personal-financial, initiation-settlement, recurring-mandates, payee-verification: CI green, JaCoCo gate >=85%, 0 critical alerts"},
+  "cbdc":  {"ci_green": true,  "coverage_85": false, "no_critical_dependabot": false,
+            "evidence": "enterprise-loan-management-system: CI green, root coverage gate absent"},
+  "lend":  {"ci_green": true,  "coverage_85": false, "no_critical_dependabot": false,
+            "evidence": "loan-lifecycle-core gate >=85%; enhanced-loan-management module gated at 83%"},
+  "evpnc": {"ci_green": true,  "coverage_85": false, "no_critical_dependabot": true,
+            "evidence": "All EV_PnC_Consent_* + EV_PNC_invoicing + EV_PNC_payments main CI green, 0 critical Dependabot alerts; CON-43 decision & CON-42 testkit & PAY-18 payments add >=85% JaCoCo gates (pending merge); registry/contracts main still lack >=85% JaCoCo gate"},
+  "den":   {"ci_green": null,  "coverage_85": false, "no_critical_dependabot": false,
+            "evidence": "daily-ev-news-agent coverage gate pending"},
+  "msf":   {"ci_green": true,  "coverage_85": true,  "no_critical_dependabot": true,
+            "evidence": "MasruFi_Framework: CI green, gate >=86%, 0 critical alerts"}
+}

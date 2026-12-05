@@ -87,12 +87,36 @@ class ContractParityTest {
             assertThat(auditSchema).contains("prevHash", "recordHash", "wormAnchor");
         }
 
-        // Always verify bundled k6 load test and testkit invariant registry parity even in isolated CI.
+        // Always verify bundled k6 load test, testkit invariant registry, and MVP feature parity even in isolated CI.
         Path k6Script = Path.of("load/pdp-load.k6.js");
         assertThat(Files.isRegularFile(k6Script)).isTrue();
         String k6Content = Files.readString(k6Script, StandardCharsets.UTF_8);
         assertThat(k6Content).contains("1000", "2000", "p(95)<50", "/v1/decisions:evaluate");
         assertThat(InvariantRegistry.REQUIRED_SET).hasSize(31);
+
+        Optional<Path> hubContractsRoot = resolveHubContractsRepo();
+        if (hubContractsRoot.isPresent()) {
+            Path specs = hubContractsRoot.get().resolve("specs");
+            assertThat(Files.isRegularFile(
+                    specs.resolve("hubject/acceptance/opcp-contract-provisioning.feature"))).isTrue();
+            assertThat(Files.isRegularFile(
+                    specs.resolve("gireve/acceptance/pncp-contract-certificate.feature"))).isTrue();
+        }
+    }
+
+    private static Optional<Path> resolveHubContractsRepo() {
+        String configured = System.getProperty("evpnc.hubcontracts.dir");
+        if (configured != null && !configured.isBlank()) {
+            Path p = Path.of(configured);
+            if (Files.isDirectory(p)) {
+                return Optional.of(p);
+            }
+        }
+        Path sibling = Path.of("../EV_PNC_hub-contracts");
+        if (Files.isDirectory(sibling) && Files.isDirectory(sibling.resolve("specs"))) {
+            return Optional.of(sibling);
+        }
+        return Optional.empty();
     }
 
     private static Optional<Path> resolveContractsRepo() {
