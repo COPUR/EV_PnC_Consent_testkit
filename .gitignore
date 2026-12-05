@@ -121,3 +121,4 @@ auditor-report.json
 # <<< COMPILE & RUNTIME ARTIFACTS GUARDRAILS <<<
 
 .claude/
+external/

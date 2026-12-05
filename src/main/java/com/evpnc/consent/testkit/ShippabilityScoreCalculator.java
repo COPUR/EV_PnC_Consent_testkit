@@ -1,5 +1,6 @@
 package com.evpnc.consent.testkit;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -25,6 +26,7 @@ public final class ShippabilityScoreCalculator {
 
     private static final ObjectMapper MAPPER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
     private static final List<String> FAMILIES = List.of("opf", "cbdc", "lend", "evpnc", "den", "msf");
+    private static final List<String> ADM_PHASES = List.of("prelim", "a", "b", "c", "d", "e", "f", "g", "h");
 
     private ShippabilityScoreCalculator() {
     }
@@ -33,6 +35,7 @@ public final class ShippabilityScoreCalculator {
         Path gatesPath = Path.of("gates.json");
         Path mdOut = null;
         Path jsonOut = null;
+        boolean byPhase = false;
         List<Path> inputs = new ArrayList<>();
 
         for (int i = 0; i < args.length; i++) {
@@ -43,6 +46,8 @@ public final class ShippabilityScoreCalculator {
                 mdOut = Path.of(args[++i]);
             } else if ("--json".equals(arg) && i + 1 < args.length) {
                 jsonOut = Path.of(args[++i]);
+            } else if ("--by-phase".equals(arg)) {
+                byPhase = true;
             } else if (!arg.startsWith("--")) {
                 inputs.add(Path.of(arg));
             }
@@ -61,7 +66,8 @@ public final class ShippabilityScoreCalculator {
                 : MAPPER.createObjectNode();
 
         Map<String, List<VersionScore>> report = compute(results, gatesNode);
-        String markdown = renderMarkdown(report);
+        Map<String, List<PhaseScore>> phaseReport = byPhase ? computeByPhase(results) : Map.of();
+        String markdown = renderMarkdown(report, phaseReport, byPhase);
         System.out.println(markdown);
 
         if (mdOut != null) {
@@ -171,13 +177,73 @@ public final class ShippabilityScoreCalculator {
         return report;
     }
 
+    public static Map<String, List<PhaseScore>> computeByPhase(List<ScenarioResult> results) {
+        Map<String, Map<String, long[]>> agg = new LinkedHashMap<>();
+        for (String fam : FAMILIES) {
+            agg.put(fam, new LinkedHashMap<>());
+        }
+        for (ScenarioResult sr : results) {
+            String fam = FAMILIES.stream().filter(f -> sr.tags().contains("@" + f)).findFirst().orElse(null);
+            if (fam == null) {
+                continue;
+            }
+            String phase = sr.tags().stream()
+                    .filter(t -> t.startsWith("@adm-"))
+                    .map(t -> t.substring("@adm-".length()))
+                    .findFirst()
+                    .orElse("mvp");
+            String priority = sr.tags().contains("@p0") ? "@p0" : (sr.tags().contains("@p1") ? "@p1" : "@p2");
+            long w = weight(priority);
+            long[] bucket = agg.get(fam).computeIfAbsent(phase, ignored -> new long[4]);
+            bucket[0] += 1L;
+            bucket[2] += w;
+            if ("passed".equals(sr.status())) {
+                bucket[1] += 1L;
+                bucket[3] += w;
+            }
+        }
+
+        Map<String, List<PhaseScore>> out = new LinkedHashMap<>();
+        List<String> phaseOrder = new ArrayList<>();
+        phaseOrder.add("mvp");
+        phaseOrder.addAll(ADM_PHASES);
+        for (String fam : FAMILIES) {
+            Map<String, long[]> famMap = agg.get(fam);
+            if (famMap.isEmpty()) {
+                continue;
+            }
+            List<PhaseScore> rows = new ArrayList<>();
+            for (String phase : phaseOrder) {
+                long[] b = famMap.get(phase);
+                if (b != null) {
+                    double pct = b[2] == 0L ? 0.0 : round1(100.0 * b[3] / b[2]);
+                    rows.add(new PhaseScore(phase, (int) b[0], (int) b[1], pct));
+                }
+            }
+            out.put(fam, List.copyOf(rows));
+        }
+        return out;
+    }
+
     public static String renderMarkdown(Map<String, List<VersionScore>> report) {
+        return renderMarkdown(report, Map.of(), false);
+    }
+
+    public static String renderMarkdown(
+            Map<String, List<VersionScore>> report,
+            Map<String, List<PhaseScore>> phaseReport,
+            boolean includeByPhase) {
         StringBuilder sb = new StringBuilder();
         sb.append("| Family | Version | Scenarios (cum.) | Executed | P0 | P0 pass | Weighted score | Gates | "
                 + "Shippable |\n");
         sb.append("|---|---|---|---|---|---|---|---|---|\n");
+        List<String> workOrder = new ArrayList<>();
         for (Map.Entry<String, List<VersionScore>> e : report.entrySet()) {
+            String firstNonShippable = null;
             for (VersionScore r : e.getValue()) {
+                if (firstNonShippable == null && !r.shippable()) {
+                    firstNonShippable = r.version();
+                }
                 sb.append(String.format(
                         java.util.Locale.ROOT,
                         "| %s | %s | %d | %d | %d | %.1f%% | %.1f%% | %s | %s |\n",
@@ -190,6 +256,34 @@ public final class ShippabilityScoreCalculator {
                         r.weightedScorePct(),
                         r.gatesOk() ? "ok" : "NOT MET",
                         r.shippable() ? "YES" : "no"));
+            }
+            if (!e.getValue().isEmpty()) {
+                workOrder.add("- " + e.getKey().toUpperCase(java.util.Locale.ROOT)
+                        + ": lowest non-shippable version = "
+                        + (firstNonShippable != null ? firstNonShippable : "none (all shippable)"));
+            }
+        }
+        if (!workOrder.isEmpty()) {
+            sb.append("\nWork order (lowest version to shippable first):\n");
+            for (String line : workOrder) {
+                sb.append(line).append('\n');
+            }
+        }
+        if (includeByPhase) {
+            sb.append("\nScore by TOGAF ADM phase (all versions):\n\n");
+            sb.append("| Family | ADM phase | Scenarios | Passed | Weighted score |\n");
+            sb.append("|---|---|---|---|---|\n");
+            for (Map.Entry<String, List<PhaseScore>> e : phaseReport.entrySet()) {
+                for (PhaseScore p : e.getValue()) {
+                    sb.append(String.format(
+                            java.util.Locale.ROOT,
+                            "| %s | %s | %d | %d | %.1f%% |\n",
+                            e.getKey().toUpperCase(java.util.Locale.ROOT),
+                            p.phase(),
+                            p.scenarios(),
+                            p.passed(),
+                            p.weightedScorePct()));
+                }
             }
         }
         return sb.toString();
@@ -240,9 +334,16 @@ public final class ShippabilityScoreCalculator {
             int scenarios,
             int executed,
             int p0,
-            double p0PassPct,
-            double weightedScorePct,
-            boolean gatesOk,
+            @JsonProperty("p0_pass_pct") double p0PassPct,
+            @JsonProperty("weighted_score_pct") double weightedScorePct,
+            @JsonProperty("gates_ok") boolean gatesOk,
             boolean shippable) {
+    }
+
+    public record PhaseScore(
+            @JsonProperty("adm_phase") String phase,
+            int scenarios,
+            int passed,
+            @JsonProperty("weighted_score_pct") double weightedScorePct) {
     }
 }

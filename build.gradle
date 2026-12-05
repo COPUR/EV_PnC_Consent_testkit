@@ -52,6 +52,7 @@ tasks.named('test') {
 	useJUnitPlatform()
 	systemProperty 'evpnc.mvp.version', System.getProperty('evpnc.mvp.version', '0.1')
 	systemProperty 'evpnc.contracts.dir', System.getProperty('evpnc.contracts.dir', '')
+	systemProperty 'evpnc.decision.dir', System.getProperty('evpnc.decision.dir', '')
 	systemProperty 'evpnc.hubcontracts.dir', System.getProperty('evpnc.hubcontracts.dir', '')
 	finalizedBy tasks.named('jacocoTestReport')
 }
@@ -87,6 +88,7 @@ tasks.register('score', JavaExec) {
 			'--gates', 'gates.json',
 			'--md', 'build/reports/score/score.md',
 			'--json', 'build/reports/score/score.json',
+			'--by-phase',
 			'build/reports/cucumber/cucumber.json'
 	)
 }

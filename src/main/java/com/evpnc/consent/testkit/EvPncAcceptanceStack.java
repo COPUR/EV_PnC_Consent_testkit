@@ -12,11 +12,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
@@ -31,14 +34,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -54,8 +62,8 @@ import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.kafka.KafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import redis.clients.jedis.Jedis;
 
@@ -65,8 +73,19 @@ import redis.clients.jedis.Jedis;
  */
 public final class EvPncAcceptanceStack {
 
+    private static final String POSTGRES_IMAGE =
+            "postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0";
+    private static final String KAFKA_IMAGE =
+            "apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837";
+    private static final String REDIS_IMAGE =
+            "redis:8.6.9-alpine@sha256:3e3576123ca0856a7060fae01421178e45f9965ebff00b012a934b2f34995e00";
     private static final Pattern TRACEPARENT_RE =
             Pattern.compile("^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$");
+    private static final Pattern OPENAPI_PATH_LINE = Pattern.compile("^  (/v1/[^:]+):\\s*$");
+    private static final Pattern OPENAPI_METHOD_LINE = Pattern.compile("^    (get|post|put|delete|patch):\\s*$");
+    private static final Pattern CONTROLLER_MAPPING_ANN = Pattern.compile(
+            "@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\\(([^)]*)\\)");
+    private static final Pattern QUOTED_STRING = Pattern.compile("\"([^\"]+)\"");
     private static final SecureRandom RNG = new SecureRandom();
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> REQUIRED_MVP_HEADERS = Set.of(
@@ -89,7 +108,7 @@ public final class EvPncAcceptanceStack {
 
     private static volatile EvPncAcceptanceStack instance;
 
-    private final PostgreSQLContainer<?> postgres;
+    private final PostgreSQLContainer postgres;
     private final KafkaContainer kafka;
     private final GenericContainer<?> redis;
     private final WireMockServer wireMock;
@@ -111,31 +130,39 @@ public final class EvPncAcceptanceStack {
     private long spendCapMinor;
     private long lastCdrMinor;
     private final List<String> subscribedPartners = new ArrayList<>();
+    private ContractAuditResult lastContractAudit;
 
     private EvPncAcceptanceStack() {
-        this.postgres = new PostgreSQLContainer<>(DockerImageName.parse("postgres:17-alpine"))
+        this.postgres = new PostgreSQLContainer(
+                DockerImageName.parse(POSTGRES_IMAGE).asCompatibleSubstituteFor("postgres"))
                 .withDatabaseName("evpnc_acc")
                 .withUsername("evpnc")
                 .withPassword("evpnc_acc_pass");
-        this.kafka = new KafkaContainer(DockerImageName.parse("apache/kafka:4.3.1"));
-        this.redis = new GenericContainer<>(DockerImageName.parse("redis:7.4.9-alpine"))
+        this.kafka = new KafkaContainer(
+                DockerImageName.parse(KAFKA_IMAGE).asCompatibleSubstituteFor("apache/kafka"));
+        this.redis = new GenericContainer<>(DockerImageName.parse(REDIS_IMAGE))
                 .withExposedPorts(6379);
         this.wireMock = new WireMockServer(WireMockConfiguration.options().dynamicPort());
 
-        this.postgres.start();
-        this.kafka.start();
-        this.redis.start();
-        this.wireMock.start();
+        try {
+            this.postgres.start();
+            this.kafka.start();
+            this.redis.start();
+            this.wireMock.start();
 
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .build();
-        this.receiptSigningKey = generateEcKeyPair();
-        initSchema();
-        initKafkaTopics();
-        this.producer = createProducer();
-        this.consumer = createConsumer();
-        configureWireMockStubs();
+            this.httpClient = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(5))
+                    .build();
+            this.receiptSigningKey = generateEcKeyPair();
+            initSchema();
+            initKafkaTopics();
+            this.producer = createProducer();
+            this.consumer = createConsumer();
+            configureWireMockStubs();
+        } catch (RuntimeException ex) {
+            stopSafely();
+            throw ex;
+        }
 
         Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
     }
@@ -162,6 +189,7 @@ public final class EvPncAcceptanceStack {
         this.lastCdrMinor = 0L;
         this.subscribedPartners.clear();
         this.consumedEvents.clear();
+        this.lastContractAudit = null;
         this.wireMock.resetRequests();
 
         try (Connection conn = openDb(); Statement st = conn.createStatement()) {
@@ -483,6 +511,282 @@ public final class EvPncAcceptanceStack {
         } catch (Exception ex) {
             throw new IllegalStateException("Failed verifying grant receipt in Postgres", ex);
         }
+    }
+
+    public void verifyRepositoryAgainstContract(String repoName, String contractRelativePath) {
+        Path contractsDir = resolveContractsRepo(contractRelativePath);
+        Path targetRepoDir = resolveTargetRepo(repoName);
+        if (contractsDir == null || targetRepoDir == null) {
+            this.lastContractAudit = null;
+            return;
+        }
+        try {
+            String openApiText = Files.readString(contractsDir.resolve(contractRelativePath), StandardCharsets.UTF_8);
+            Set<String> allDocumentedOps = parseOpenApiOperations(openApiText);
+            Set<String> expectedServiceOps = allDocumentedOps.stream()
+                    .filter(op -> isOperationScopedToRepo(repoName, op))
+                    .collect(CollectorsHolder.toLinkedSet());
+            Set<String> controllerOps = scanSpringRestControllers(targetRepoDir);
+            this.lastContractAudit = evaluateContractParity(
+                    repoName, contractRelativePath, allDocumentedOps, expectedServiceOps, controllerOps);
+        } catch (IOException ex) {
+            throw new IllegalStateException(
+                    "Failed verifying repository " + repoName + " against " + contractRelativePath, ex);
+        }
+    }
+
+    public void assertDocumentedOperationsConform() {
+        ContractAuditResult audit = requireContractAudit();
+        if (!audit.missingDocumentedOperations().isEmpty()) {
+            throw new AssertionError("Contract conformance failed for " + audit.repoName()
+                    + " against " + audit.contractPath()
+                    + ": missing documented operations " + audit.missingDocumentedOperations()
+                    + " (controller exposes " + audit.controllerOperations() + ")");
+        }
+    }
+
+    public void assertNoUndocumentedOperationsExposed() {
+        ContractAuditResult audit = requireContractAudit();
+        if (!audit.undocumentedOperations().isEmpty()) {
+            throw new AssertionError("Undocumented operations exposed by " + audit.repoName()
+                    + " relative to " + audit.contractPath()
+                    + ": " + audit.undocumentedOperations());
+        }
+    }
+
+    static ContractAuditResult evaluateContractParity(
+            String repoName,
+            String contractPath,
+            Set<String> allDocumentedOps,
+            Set<String> expectedServiceOps,
+            Set<String> controllerOps) {
+        Set<String> missing = new LinkedHashSet<>(expectedServiceOps);
+        missing.removeAll(controllerOps);
+        Set<String> undocumented = new LinkedHashSet<>(controllerOps);
+        undocumented.removeAll(allDocumentedOps);
+        return new ContractAuditResult(
+                repoName,
+                contractPath,
+                Collections.unmodifiableSet(allDocumentedOps),
+                Collections.unmodifiableSet(controllerOps),
+                Collections.unmodifiableSet(missing),
+                Collections.unmodifiableSet(undocumented));
+    }
+
+    static Set<String> parseOpenApiOperations(String yamlText) {
+        Set<String> ops = new LinkedHashSet<>();
+        String currentPath = null;
+        for (String line : yamlText.split("\n")) {
+            Matcher pathMatch = OPENAPI_PATH_LINE.matcher(line);
+            if (pathMatch.matches()) {
+                currentPath = pathMatch.group(1);
+                continue;
+            }
+            if (line.length() > 0 && !Character.isWhitespace(line.charAt(0))) {
+                currentPath = null;
+                continue;
+            }
+            if (currentPath != null) {
+                Matcher methodMatch = OPENAPI_METHOD_LINE.matcher(line);
+                if (methodMatch.matches()) {
+                    ops.add(methodMatch.group(1).toUpperCase(Locale.ROOT) + " " + currentPath);
+                }
+            }
+        }
+        return ops;
+    }
+
+    static Set<String> scanSpringRestControllers(Path repoRoot) throws IOException {
+        Path srcMain = repoRoot.resolve("src/main/java");
+        if (!Files.isDirectory(srcMain)) {
+            return Set.of();
+        }
+        Set<String> ops = new LinkedHashSet<>();
+        try (Stream<Path> walk = Files.walk(srcMain)) {
+            List<Path> javaFiles = walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java")).toList();
+            for (Path javaFile : javaFiles) {
+                String src = Files.readString(javaFile, StandardCharsets.UTF_8);
+                if (!src.contains("@RestController")) {
+                    continue;
+                }
+                int classIdx = src.indexOf("public class ");
+                if (classIdx < 0) {
+                    classIdx = src.indexOf("class ");
+                }
+                String classHeader = classIdx > 0 ? src.substring(0, classIdx) : src;
+                String classBody = classIdx > 0 ? src.substring(classIdx) : "";
+                List<String> prefixes = extractPathsFromAnnotation(classHeader, "RequestMapping");
+                if (prefixes.isEmpty()) {
+                    prefixes = List.of("");
+                }
+
+                Matcher m = CONTROLLER_MAPPING_ANN.matcher(classBody);
+                while (m.find()) {
+                    String annType = m.group(1);
+                    String args = m.group(2);
+                    String httpMethod = switch (annType) {
+                        case "GetMapping" -> "GET";
+                        case "PostMapping" -> "POST";
+                        case "PutMapping" -> "PUT";
+                        case "DeleteMapping" -> "DELETE";
+                        case "PatchMapping" -> "PATCH";
+                        default -> extractRequestMappingMethod(args);
+                    };
+                    List<String> subPaths = extractQuotedStrings(args);
+                    if (subPaths.isEmpty()) {
+                        subPaths = List.of("");
+                    }
+                    for (String prefix : prefixes) {
+                        for (String sub : subPaths) {
+                            String full = joinRoute(prefix, sub);
+                            if (full.startsWith("/v1/")) {
+                                ops.add(httpMethod + " " + full);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return ops;
+    }
+
+    private static List<String> extractPathsFromAnnotation(String text, String annName) {
+        Matcher m = CONTROLLER_MAPPING_ANN.matcher(text);
+        List<String> out = new ArrayList<>();
+        while (m.find()) {
+            if (annName.equals(m.group(1))) {
+                out.addAll(extractQuotedStrings(m.group(2)));
+            }
+        }
+        return out;
+    }
+
+    private static List<String> extractQuotedStrings(String raw) {
+        List<String> vals = new ArrayList<>();
+        Matcher q = QUOTED_STRING.matcher(raw);
+        while (q.find()) {
+            vals.add(q.group(1));
+        }
+        return vals;
+    }
+
+    private static String extractRequestMappingMethod(String args) {
+        if (args.contains("RequestMethod.GET")) {
+            return "GET";
+        }
+        if (args.contains("RequestMethod.PUT")) {
+            return "PUT";
+        }
+        if (args.contains("RequestMethod.DELETE")) {
+            return "DELETE";
+        }
+        if (args.contains("RequestMethod.PATCH")) {
+            return "PATCH";
+        }
+        return "POST";
+    }
+
+    private static String joinRoute(String prefix, String sub) {
+        String p = prefix.endsWith("/") ? prefix.substring(0, prefix.length() - 1) : prefix;
+        String s = sub.isEmpty() ? "" : (sub.startsWith("/") ? sub : "/" + sub);
+        String combined = p + s;
+        return combined.startsWith("/") ? combined : "/" + combined;
+    }
+
+    private static boolean isOperationScopedToRepo(String repoName, String op) {
+        if ("EV_PnC_Consent_decision".equals(repoName)) {
+            return op.contains("/decisions");
+        }
+        return true;
+    }
+
+    private ContractAuditResult requireContractAudit() {
+        if (lastContractAudit == null) {
+            throw new CrossRepoUnavailableException(
+                    "Cross-repo contract verification skipped: set -Devpnc.contracts.dir and -Devpnc.decision.dir");
+        }
+        return lastContractAudit;
+    }
+
+    private static Path resolveContractsRepo(String contractRelativePath) {
+        String configured = System.getProperty("evpnc.contracts.dir");
+        if (configured != null && !configured.isBlank()) {
+            Path p = Path.of(configured);
+            if (Files.isRegularFile(p.resolve(contractRelativePath))) {
+                return p;
+            }
+        }
+        for (Path candidate : List.of(
+                Path.of("external/EV_PnC_Consent_contracts"),
+                Path.of("../EV_PnC_Consent_contracts"),
+                Path.of("/Users/alicopur/.cache/pnc-build/EV_PnC_Consent_contracts"))) {
+            if (Files.isRegularFile(candidate.resolve(contractRelativePath))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static Path resolveTargetRepo(String repoName) {
+        String configured = "EV_PnC_Consent_decision".equals(repoName)
+                ? System.getProperty("evpnc.decision.dir")
+                : "";
+        if (configured != null && !configured.isBlank()) {
+            Path p = Path.of(configured);
+            if (Files.isDirectory(p.resolve("src/main/java"))) {
+                return p;
+            }
+        }
+        for (Path candidate : List.of(
+                Path.of("external/" + repoName),
+                Path.of("../" + repoName))) {
+            if (Files.isDirectory(candidate.resolve("src/main/java"))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private void stopSafely() {
+        if (wireMock != null && wireMock.isRunning()) {
+            wireMock.stop();
+        }
+        if (redis != null && redis.isRunning()) {
+            redis.stop();
+        }
+        if (kafka != null && kafka.isRunning()) {
+            kafka.stop();
+        }
+        if (postgres != null && postgres.isRunning()) {
+            postgres.stop();
+        }
+    }
+
+    private static final class CollectorsHolder {
+        private static java.util.stream.Collector<String, ?, Set<String>> toLinkedSet() {
+            return java.util.stream.Collectors.toCollection(LinkedHashSet::new);
+        }
+    }
+
+    /**
+     * Signals that an optional sibling repository checkout is absent in an isolated local run.
+     */
+    public static final class CrossRepoUnavailableException extends RuntimeException {
+        public CrossRepoUnavailableException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * OpenAPI-vs-controller verification summary for Phase G contract conformance checks.
+     */
+    public record ContractAuditResult(
+            String repoName,
+            String contractPath,
+            Set<String> allDocumentedOperations,
+            Set<String> controllerOperations,
+            Set<String> missingDocumentedOperations,
+            Set<String> undocumentedOperations) {
     }
 
     private ConsumedCloudEvent awaitEventOnTopic(String topic) {

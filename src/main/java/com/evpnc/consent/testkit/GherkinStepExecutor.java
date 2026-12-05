@@ -23,6 +23,23 @@ public class GherkinStepExecutor {
     private String lastPurpose = "ROAMING_TOKEN_SYNC";
     private String lastNoticeId = "notice-v1";
     private Set<String> contractTopics = Set.of();
+    private int lastHttpStatus = 200;
+
+    public void setLastHttpStatus(int status) {
+        this.lastHttpStatus = status;
+    }
+
+    public static int mapOutcomeToExpectedStatus(String outcome) {
+        return switch (outcome) {
+            case "accepted" -> 200;
+            case "unauthenticated" -> 401;
+            case "declined" -> 402;
+            case "forbidden" -> 403;
+            case "rejected as a conflict" -> 409;
+            case "rejected" -> 422;
+            default -> throw new IllegalArgumentException("Unsupported outcome: " + outcome);
+        };
+    }
 
     public void executeScenario(FeatureParser.ScenarioSpec scenario) {
         for (String step : scenario.steps()) {
@@ -319,7 +336,7 @@ public class GherkinStepExecutor {
             assertTrue(contractTopics.size() == 3, "Expected 3 core consent topics");
             return;
         }
-        if ((m = match("^the \"([^\"]+)\" acceptance stack is running in Testcontainers$", step)) != null) {
+        if ((m = match("^the \"([^\"]+)\" acceptance stack is running(?: in Testcontainers)?$", step)) != null) {
             if (!"EVPNC".equals(m.group(1))) {
                 throw new IllegalArgumentException("Unsupported acceptance stack: " + m.group(1));
             }
@@ -330,12 +347,17 @@ public class GherkinStepExecutor {
             requireStack().registerDriverContract(m.group(1), m.group(2), m.group(3));
             return;
         }
-        if ((m = match("^driver \"([^\"]+)\" grants consent for purpose \"([^\"]+)\"$", step)) != null) {
+        if ((m = match("^driver \"([^\"]+)\" (?:grants|has granted) consent for purpose \"([^\"]+)\"$", step))
+                != null) {
             requireStack().grantConsent(m.group(1), m.group(2));
             return;
         }
-        if ((m = match("^driver \"([^\"]+)\" has a wallet spend cap of \"([^\"]+)\" TRY per day$", step)) != null) {
-            requireStack().setWalletSpendCap(m.group(1), m.group(2));
+        if ((m = match(
+                "^driver \"([^\"]+)\" has a wallet spend cap of (?:\"([^\"]+)\"|([0-9]+(?:\\.[0-9]+)?)) "
+                        + "(TRY|AED) per day$",
+                step)) != null) {
+            String amount = m.group(2) != null ? m.group(2) : m.group(3);
+            requireStack().setWalletSpendCap(m.group(1), amount);
             return;
         }
         if ((m = match("^roaming partners \"([^\"]+)\" are subscribed to consent changes$", step)) != null) {
@@ -346,24 +368,32 @@ public class GherkinStepExecutor {
             requireStack().subscribeRoamingPartners(partners);
             return;
         }
-        if ((m = match("^the charge point requests real-time authorisation for eMAID \"([^\"]+)\"$", step))
-                != null) {
+        if ((m = match(
+                "^the charge point (?:requests real-time|requests|has requested) authorisation for eMAID \"([^\"]+)\"$",
+                step)) != null) {
             requireStack().requestRealtimeAuthorisation(m.group(1));
             return;
         }
-        if ((m = match("^the session ends with a CDR of ([0-9.]+) kWh costing \"([^\"]+)\" TRY$", step)) != null) {
-            requireStack().settleCdrAndIssueInvoice(m.group(1), m.group(2));
+        if ((m = match(
+                "^the session ends with a CDR of ([0-9.]+) kWh costing "
+                        + "(?:\"([^\"]+)\"|([0-9]+(?:\\.[0-9]+)?)) (TRY|AED)$",
+                step)) != null) {
+            String amount = m.group(2) != null ? m.group(2) : m.group(3);
+            requireStack().settleCdrAndIssueInvoice(m.group(1), amount);
             return;
         }
         if ((m = match("^the authorisation decision is \"([^\"]+)\"$", step)) != null) {
             assertEquals(m.group(1), requireStack().lastDecisionOutcome(), "Authorisation decision");
             return;
         }
-        if ((m = match("^an event \"([^\"]+)\" is published with CloudEvents headers$", step)) != null) {
+        if ((m = match("^an event \"([^\"]+)\" is (?:emitted|published with CloudEvents headers|published)$", step))
+                != null) {
             requireStack().assertEventWithCloudEventsHeaders(m.group(1));
             return;
         }
-        if ((m = match("^the event \"([^\"]+)\" carries \"([^\"]+)\" = \"([^\"]+)\"$", step)) != null) {
+        if ((m = match("^the emitted event \"([^\"]+)\" has \"([^\"]+)\" set to \"([^\"]+)\"$", step)) != null
+                || (m = match("^the event \"([^\"]+)\" carries \"([^\"]+)\" = \"([^\"]+)\"$", step)) != null) {
+            requireStack().assertEventWithCloudEventsHeaders(m.group(1));
             requireStack().assertEventField(m.group(1), m.group(2), m.group(3));
             return;
         }
@@ -373,6 +403,34 @@ public class GherkinStepExecutor {
         }
         if (step.equals("a signed consent receipt is available for the grant")) {
             requireStack().assertSignedGrantReceiptAvailable();
+            return;
+        }
+        if ((m = match(
+                "^the request is (accepted|forbidden|rejected as a conflict|rejected|unauthenticated|declined)$",
+                step)) != null) {
+            int expected = mapOutcomeToExpectedStatus(m.group(1));
+            if (expected == 200) {
+                assertTrue(lastHttpStatus >= 200 && lastHttpStatus < 300,
+                        "Expected 2xx accepted outcome but was " + lastHttpStatus);
+            } else {
+                assertEquals(expected, lastHttpStatus, "Expected HTTP status for outcome '" + m.group(1) + "'");
+            }
+            return;
+        }
+        if ((m = match("^the response status is (\\d+)$", step)) != null) {
+            assertEquals(Integer.parseInt(m.group(1)), lastHttpStatus, "HTTP status");
+            return;
+        }
+        if ((m = match("^repository \"([^\"]+)\" is verified against contract \"([^\"]+)\"$", step)) != null) {
+            requireStack().verifyRepositoryAgainstContract(m.group(1), m.group(2));
+            return;
+        }
+        if (step.equals("every documented operation conforms to the contract")) {
+            requireStack().assertDocumentedOperationsConform();
+            return;
+        }
+        if (step.equals("no undocumented operation is exposed")) {
+            requireStack().assertNoUndocumentedOperationsExposed();
             return;
         }
 

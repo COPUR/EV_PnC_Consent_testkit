@@ -6,6 +6,7 @@
 # Topics: ev.consent.decision-logged.v1, ev.hub.authorization-decided.v1, ev.payment.payment-state-changed.v1, ev.invoice.invoice-state-changed.v1
 # Builds on: EV_PnC_Consent_testkit/features/roaming_decision_gate.feature (do not duplicate its rule matrix)
 # Kaneo: CON-39 (EV-J epic), CON-33 (ephemeral E2E), CON-40 (mandate/MCP)
+# Steps v1.1 (STEP-CHANGES-v1.1.md)
 @mvp @evpnc @EV-J2 @UC-EV-04 @UC-EV-08 @UC-EV-05 @UC-EV-09
 Feature: Charge with a consented wallet
   As an EV driver with an eMSP contract
@@ -13,25 +14,25 @@ Feature: Charge with a consented wallet
   So that charging is as easy as parking, within the spend limits I set
 
   Background:
-    Given the "EVPNC" acceptance stack is running in Testcontainers
+    Given the "EVPNC" acceptance stack is running
     And driver "d-1" has contract "TR-EMS-C0001" with eMAID "TR*EMS*C0001*1"
-    And driver "d-1" grants consent for purpose "charging-authorisation"
-    And driver "d-1" has a wallet spend cap of "1500.00" TRY per day
+    And driver "d-1" has granted consent for purpose "charging-authorisation"
+    And driver "d-1" has a wallet spend cap of 1500.00 TRY per day
 
   @p0 @e2e @smoke @mvp-v0.1
   Scenario: Authorised session is captured and invoiced
-    When the charge point requests real-time authorisation for eMAID "TR*EMS*C0001*1"
-    And the session ends with a CDR of 32.5 kWh costing "390.00" TRY
+    Given the charge point has requested authorisation for eMAID "TR*EMS*C0001*1"
+    When the session ends with a CDR of 32.5 kWh costing 390.00 TRY
     Then the authorisation decision is "ACCEPTED"
-    And an event "ev.consent.decision-logged.v1" is published with CloudEvents headers
-    And an event "ev.payment.payment-state-changed.v1" is published with CloudEvents headers
-    And the event "ev.payment.payment-state-changed.v1" carries "state" = "CAPTURED"
+    And an event "ev.consent.decision-logged.v1" is emitted
+    And an event "ev.payment.payment-state-changed.v1" is emitted
+    And the emitted event "ev.payment.payment-state-changed.v1" has "state" set to "CAPTURED"
     And an e-Arsiv invoice is issued for the session
 
   @p0 @regression @mvp-v0.2
   Scenario Outline: Session is refused when consent or limits do not allow it
-    Given driver "d-1" consent state is "<consent>" and today's spend is "<spent>" TRY
-    When the charge point requests real-time authorisation for eMAID "TR*EMS*C0001*1"
+    Given the consent of driver "d-1" is "<consent>" and today's spend is <spent> TRY
+    When the charge point requests authorisation for eMAID "TR*EMS*C0001*1"
     Then the authorisation decision is "<decision>"
     And no wallet pre-authorisation is created
 
@@ -44,13 +45,13 @@ Feature: Charge with a consented wallet
   @p0 @e2e @mvp-v0.3
   Scenario: Failed capture releases the pre-authorisation (compensation)
     # GAP: EV_PNC_payments exposes no REST/PSP adapter yet; saga is in PaymentSagaService only
-    Given the PSP declines the capture
-    When the session ends with a CDR of 10.0 kWh costing "120.00" TRY
-    Then the event "ev.payment.payment-state-changed.v1" carries "state" = "RELEASED"
+    Given the payment provider will decline the capture
+    When the session ends with a CDR of 10.0 kWh costing 120.00 TRY
+    Then the emitted event "ev.payment.payment-state-changed.v1" has "state" set to "RELEASED"
     And no e-Arsiv invoice is issued for the session
 
   @p1 @regression @mvp-v0.3
   Scenario: Duplicate CDR is billed only once
-    Given a CDR "CDR-1" was billed
+    Given CDR "CDR-1" has been billed
     When CDR "CDR-1" is received again
-    Then exactly one event "ev.invoice.invoice-state-changed.v1" is published for key "CDR-1"
+    Then exactly one event "ev.invoice.invoice-state-changed.v1" is emitted for "CDR-1"

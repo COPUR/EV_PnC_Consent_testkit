@@ -1,0 +1,103 @@
+name: regression
+
+# EV PnC v1.1 + TOGAF ADM Iteration 1 acceptance regression, Phase G contract verification, and --by-phase scoring.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 22 * * *" # 02:00 Asia/Dubai nightly regression run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: mvp acceptance regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: COPUR/EV_PnC_Consent_contracts
+          path: external/EV_PnC_Consent_contracts
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: COPUR/EV_PnC_Consent_decision
+          path: external/EV_PnC_Consent_decision
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: COPUR/EV_PNC_hub-contracts
+          path: external/EV_PNC_hub-contracts
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "26"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Run EV PnC v0.1 + ADM-G Testcontainers suite and --by-phase scorer
+        run: >
+          ./gradlew clean check
+          -Devpnc.mvp.version=0.1
+          -Devpnc.contracts.dir=external/EV_PnC_Consent_contracts
+          -Devpnc.decision.dir=external/EV_PnC_Consent_decision
+          -Devpnc.hubcontracts.dir=external/EV_PNC_hub-contracts
+          --no-daemon
+      - name: Publish score summary
+        if: always() && hashFiles('build/reports/score/score.md') != ''
+        run: cat build/reports/score/score.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload acceptance artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evpnc-acceptance-reports
+          path: |
+            build/reports/cucumber/cucumber.json
+            build/reports/score/score.md
+            build/reports/score/score.json
+            build/test-results/test/TEST-*.xml
+          if-no-files-found: ignore
+      - name: Upsert shippability score PR comment
+        if: github.event_name == 'pull_request' && hashFiles('build/reports/score/score.md') != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            const md = fs.readFileSync('build/reports/score/score.md', 'utf8');
+            const marker = '<!-- evpnc-mvp-score -->';
+            const body = `${marker}\n### EV PnC MVP Acceptance Score\n\n${md}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body
+              });
+            }
