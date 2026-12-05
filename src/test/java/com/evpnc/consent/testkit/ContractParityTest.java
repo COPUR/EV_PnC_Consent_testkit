@@ -1,6 +1,7 @@
 package com.evpnc.consent.testkit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -102,6 +104,90 @@ class ContractParityTest {
             assertThat(Files.isRegularFile(
                     specs.resolve("gireve/acceptance/pncp-contract-certificate.feature"))).isTrue();
         }
+    }
+
+    @Test
+    void detectsOpenApiControllerDriftAndSupportsV11OutcomeAliases() throws IOException {
+        Path tmpRepo = Files.createTempDirectory("decision-contract-probe");
+        Path pkgDir = tmpRepo.resolve("src/main/java/com/evpnc/consent/decision/api");
+        Files.createDirectories(pkgDir);
+
+        String sampleYaml = """
+                openapi: 3.1.0
+                paths:
+                  /v1/grants:
+                    get:
+                      operationId: listGrants
+                  /v1/decisions/evaluate:
+                    post:
+                      operationId: evaluateConsentDecision
+                """;
+        Set<String> ops = EvPncAcceptanceStack.parseOpenApiOperations(sampleYaml);
+        assertThat(ops).containsExactlyInAnyOrder("GET /v1/grants", "POST /v1/decisions/evaluate");
+
+        // Case 1: EV-GAP-01 mismatch (/v1/decisions:evaluate + undocumented projection endpoint)
+        Files.writeString(pkgDir.resolve("DecisionController.java"), """
+                package com.evpnc.consent.decision.api;
+                @RestController
+                @RequestMapping("/v1")
+                public class DecisionController {
+                    @PostMapping("/decisions:evaluate")
+                    public void evaluate() {}
+                    @PostMapping("/projections/grants")
+                    public void project() {}
+                }
+                """, StandardCharsets.UTF_8);
+
+        Set<String> legacyRoutes = EvPncAcceptanceStack.scanSpringRestControllers(tmpRepo);
+        EvPncAcceptanceStack.ContractAuditResult gapResult = EvPncAcceptanceStack.evaluateContractParity(
+                "EV_PnC_Consent_decision",
+                "openapi/consent-v1.yaml",
+                ops,
+                Set.of("POST /v1/decisions/evaluate"),
+                legacyRoutes);
+        assertThat(gapResult.missingDocumentedOperations()).containsExactly("POST /v1/decisions/evaluate");
+        assertThat(gapResult.undocumentedOperations()).containsExactlyInAnyOrder(
+                "POST /v1/decisions:evaluate", "POST /v1/projections/grants");
+
+        // Case 2: Fully OpenAPI-aligned controller
+        Files.writeString(pkgDir.resolve("DecisionController.java"), """
+                package com.evpnc.consent.decision.api;
+                @RestController
+                @RequestMapping("/v1")
+                public class DecisionController {
+                    @PostMapping("/decisions/evaluate")
+                    public void evaluate() {}
+                }
+                """, StandardCharsets.UTF_8);
+        Set<String> alignedRoutes = EvPncAcceptanceStack.scanSpringRestControllers(tmpRepo);
+        EvPncAcceptanceStack.ContractAuditResult cleanResult = EvPncAcceptanceStack.evaluateContractParity(
+                "EV_PnC_Consent_decision",
+                "openapi/consent-v1.yaml",
+                ops,
+                Set.of("POST /v1/decisions/evaluate"),
+                alignedRoutes);
+        assertThat(cleanResult.missingDocumentedOperations()).isEmpty();
+        assertThat(cleanResult.undocumentedOperations()).isEmpty();
+
+        // Outcome mapping + v1.1 outcome assertions
+        GherkinStepExecutor exec = new GherkinStepExecutor();
+        exec.setLastHttpStatus(201);
+        exec.executeStep("the request is accepted");
+        exec.setLastHttpStatus(409);
+        exec.executeStep("the request is rejected as a conflict");
+        exec.setLastHttpStatus(403);
+        exec.executeStep("the request is forbidden");
+        exec.setLastHttpStatus(422);
+        exec.executeStep("the request is rejected");
+        exec.setLastHttpStatus(401);
+        exec.executeStep("the request is unauthenticated");
+        exec.setLastHttpStatus(402);
+        exec.executeStep("the request is declined");
+        exec.executeStep("the response status is 402");
+        assertThatThrownBy(() -> GherkinStepExecutor.mapOutcomeToExpectedStatus("unknown"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new EvPncAcceptanceStack.CrossRepoUnavailableException("absent").getMessage())
+                .isEqualTo("absent");
     }
 
     private static Optional<Path> resolveHubContractsRepo() {

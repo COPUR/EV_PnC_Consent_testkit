@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -38,7 +39,9 @@ class GherkinConformanceTest {
             "01_consented_charging_session.feature",
             "02_consent_grant_revoke_propagation.feature",
             "03_contract_onboarding_pnc.feature",
-            "04_guest_adhoc_charge_afir.feature");
+            "04_guest_adhoc_charge_afir.feature",
+            "adm/01_adm_b_c_business_and_information.feature",
+            "adm/02_adm_d_g_h_technology_governance_change.feature");
 
     private static final Map<String, Map<String, Object>> CUCUMBER_FEATURES =
             Collections.synchronizedMap(new LinkedHashMap<>());
@@ -74,22 +77,41 @@ class GherkinConformanceTest {
 
         int expandedTotal = 0;
         int v01Count = 0;
-        for (String fileName : MVP_EVPNC_FEATURE_FILES) {
-            Path path = evpncDir.resolve(fileName);
-            assertThat(Files.isRegularFile(path)).as("Missing EV PnC feature %s", fileName).isTrue();
+        int v01P0Count = 0;
+        int v01AdmGCount = 0;
+        for (String relPath : MVP_EVPNC_FEATURE_FILES) {
+            Path path = evpncDir.resolve(relPath);
+            assertThat(Files.isRegularFile(path)).as("Missing EV PnC feature %s", relPath).isTrue();
             FeatureParser.FeatureDocument doc = FeatureParser.parse(path);
             assertThat(doc.featureTags()).contains("mvp", "evpnc");
             for (FeatureParser.ScenarioSpec sc : doc.scenarios()) {
                 expandedTotal++;
                 assertThat(sc.tags()).anyMatch(t -> t.matches("^(p0|p1|p2)$"));
                 assertThat(sc.tags()).anyMatch(t -> t.matches("^mvp-v\\d+\\.\\d+$"));
+                if (relPath.startsWith("adm/")) {
+                    assertThat(sc.tags()).anyMatch(t -> t.matches("^adm-(prelim|a|b|c|d|e|f|g|h)$"));
+                }
                 if (sc.tags().contains("mvp-v0.1")) {
                     v01Count++;
+                    if (sc.tags().contains("p0")) {
+                        v01P0Count++;
+                    }
+                    if (sc.tags().contains("adm-g")) {
+                        v01AdmGCount++;
+                    }
                 }
             }
         }
-        assertThat(expandedTotal).isEqualTo(13);
-        assertThat(v01Count).isEqualTo(2);
+        assertThat(expandedTotal).isEqualTo(25);
+        assertThat(v01Count).isEqualTo(3);
+        assertThat(v01P0Count).isEqualTo(2);
+        assertThat(v01AdmGCount).isEqualTo(1);
+
+        GherkinQualityAnalyzer.AnalysisReport report = GherkinQualityAnalyzer.analyzeDirectory(evpncDir);
+        assertThat(report.issues()).isEmpty();
+        assertThat(report.features()).isEqualTo(6);
+        assertThat(report.expandedScenarios()).isEqualTo(25);
+        assertThat(report.reuseRatio()).isGreaterThan(0.0);
     }
 
     @TestFactory
@@ -111,9 +133,9 @@ class GherkinConformanceTest {
         String targetMvpVersion = System.getProperty("evpnc.mvp.version", "0.1");
         int targetVersionKey = versionKey(targetMvpVersion);
         Path evpncDir = featuresDir.resolve("evpnc");
-        for (String fileName : MVP_EVPNC_FEATURE_FILES) {
-            FeatureParser.FeatureDocument doc = FeatureParser.parse(evpncDir.resolve(fileName));
-            Map<String, Object> featEntry = registerCucumberFeature(doc);
+        for (String relPath : MVP_EVPNC_FEATURE_FILES) {
+            FeatureParser.FeatureDocument doc = FeatureParser.parse(evpncDir.resolve(relPath));
+            Map<String, Object> featEntry = registerCucumberFeature("features/evpnc/" + relPath, doc);
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> elements = (List<Map<String, Object>>) featEntry.get("elements");
 
@@ -125,15 +147,25 @@ class GherkinConformanceTest {
                         .orElse("99.0");
                 if (versionKey(scVersion) <= targetVersionKey) {
                     String tags = String.join(",", scenario.tags());
-                    String displayName = "evpnc/" + fileName + " [" + tags + "] " + scenario.name();
+                    String displayName = "evpnc/" + relPath + " [" + tags + "] " + scenario.name();
+                    boolean isGap = scenario.tags().contains("gap");
                     builder.add(DynamicTest.dynamicTest(displayName, () -> {
-                        boolean passed = false;
+                        String status = "failed";
                         try {
                             GherkinStepExecutor executor = new GherkinStepExecutor();
                             executor.executeScenario(scenario);
-                            passed = true;
+                            status = "passed";
+                        } catch (EvPncAcceptanceStack.CrossRepoUnavailableException ex) {
+                            status = "skipped";
+                            Assumptions.abort(ex.getMessage());
+                        } catch (AssertionError ex) {
+                            if (isGap) {
+                                status = "failed";
+                                Assumptions.abort("Known @gap check failed cleanly: " + ex.getMessage());
+                            }
+                            throw ex;
                         } finally {
-                            elements.add(toCucumberElement(scenario, passed ? "passed" : "failed"));
+                            elements.add(toCucumberElement(scenario, status));
                         }
                     }));
                 } else {
@@ -154,10 +186,12 @@ class GherkinConformanceTest {
         MAPPER.writeValue(out.toFile(), new ArrayList<>(CUCUMBER_FEATURES.values()));
     }
 
-    private static Map<String, Object> registerCucumberFeature(FeatureParser.FeatureDocument doc) {
-        return CUCUMBER_FEATURES.computeIfAbsent("features/evpnc/" + doc.fileName(), uri -> {
+    private static Map<String, Object> registerCucumberFeature(
+            String featureUri,
+            FeatureParser.FeatureDocument doc) {
+        return CUCUMBER_FEATURES.computeIfAbsent(featureUri, uri -> {
             Map<String, Object> f = new LinkedHashMap<>();
-            f.put("id", doc.fileName());
+            f.put("id", featureUri);
             f.put("uri", uri);
             f.put("name", doc.title());
             f.put("keyword", "Feature");

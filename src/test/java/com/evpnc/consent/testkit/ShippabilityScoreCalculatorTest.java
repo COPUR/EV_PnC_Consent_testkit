@@ -69,6 +69,7 @@ class ShippabilityScoreCalculatorTest {
             "--gates", gatesFile.toString(),
             "--md", mdOut.toString(),
             "--json", jsonOut.toString(),
+            "--by-phase",
             cucFile.toString()
         });
 
@@ -87,8 +88,47 @@ class ShippabilityScoreCalculatorTest {
         assertThat(evpnc.get(1).version()).isEqualTo("v0.2");
         assertThat(evpnc.get(1).p0PassPct()).isEqualTo(66.7);
         assertThat(evpnc.get(1).shippable()).isFalse();
-        assertThat(Files.readString(mdOut)).contains("| EVPNC | v0.1 | 2 | 2 | 2 | 100.0% | 100.0% | ok | YES |");
+        String mdText = Files.readString(mdOut);
+        assertThat(mdText).contains("| EVPNC | v0.1 | 2 | 2 | 2 | 100.0% | 100.0% | ok | YES |");
+        assertThat(mdText).contains("Work order (lowest version to shippable first):");
+        assertThat(mdText).contains("Score by TOGAF ADM phase (all versions):");
+        assertThat(mdText).contains("| EVPNC | mvp | 3 | 2 | 66.7% |");
         assertThat(Files.isRegularFile(jsonOut)).isTrue();
+        assertThat(Files.readString(jsonOut)).contains("\"p0_pass_pct\"", "\"weighted_score_pct\"", "\"gates_ok\"");
+    }
+
+    @Test
+    void computesAdmByPhaseScoresAcrossMvpAndAdmPhases() {
+        List<ShippabilityScoreCalculator.ScenarioResult> results = List.of(
+                new ShippabilityScoreCalculator.ScenarioResult(
+                        "Authorised session is captured and invoiced",
+                        Set.of("@mvp", "@evpnc", "@p0", "@mvp-v0.1"),
+                        "passed"),
+                new ShippabilityScoreCalculator.ScenarioResult(
+                        "Grant produces a signed receipt",
+                        Set.of("@mvp", "@evpnc", "@p0", "@mvp-v0.1"),
+                        "passed"),
+                new ShippabilityScoreCalculator.ScenarioResult(
+                        "The consent decision service conforms to the consent contract",
+                        Set.of("@mvp", "@evpnc", "@adm-g", "@p1", "@mvp-v0.1", "@gap"),
+                        "failed"),
+                new ShippabilityScoreCalculator.ScenarioResult(
+                        "EV consent events conform to the roaming consent event contract",
+                        Set.of("@mvp", "@evpnc", "@adm-g", "@p1", "@mvp-v0.2"),
+                        "not_run"),
+                new ShippabilityScoreCalculator.ScenarioResult(
+                        "Blocked charging decisions are logged",
+                        Set.of("@mvp", "@evpnc", "@adm-b", "@p0", "@mvp-v0.2"),
+                        "not_run"));
+
+        Map<String, List<ShippabilityScoreCalculator.PhaseScore>> byPhase =
+                ShippabilityScoreCalculator.computeByPhase(results);
+        List<ShippabilityScoreCalculator.PhaseScore> evpnc = byPhase.get("evpnc");
+        assertThat(evpnc).extracting(ShippabilityScoreCalculator.PhaseScore::phase)
+                .containsExactly("mvp", "b", "g");
+        assertThat(evpnc.get(0)).isEqualTo(new ShippabilityScoreCalculator.PhaseScore("mvp", 2, 2, 100.0));
+        assertThat(evpnc.get(1)).isEqualTo(new ShippabilityScoreCalculator.PhaseScore("b", 1, 0, 0.0));
+        assertThat(evpnc.get(2)).isEqualTo(new ShippabilityScoreCalculator.PhaseScore("g", 2, 0, 0.0));
     }
 
     @Test
