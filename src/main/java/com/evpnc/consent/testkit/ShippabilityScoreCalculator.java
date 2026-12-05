@@ -147,18 +147,21 @@ public final class ShippabilityScoreCalculator {
             for (String v : versions) {
                 int vKey = versionKey(v);
                 List<TaggedScenario> sc = list.stream().filter(ts -> versionKey(ts.version()) <= vKey).toList();
-                int totalWeight = sc.stream().mapToInt(ts -> weight(ts.priority())).sum();
-                int passedWeight = sc.stream()
+                long totalWeight = sc.stream().mapToLong(ts -> weight(ts.priority())).sum();
+                long passedWeight = sc.stream()
                         .filter(ts -> "passed".equals(ts.status()))
-                        .mapToInt(ts -> weight(ts.priority()))
+                        .mapToLong(ts -> weight(ts.priority()))
                         .sum();
                 List<TaggedScenario> p0 = sc.stream().filter(ts -> "@p0".equals(ts.priority())).toList();
                 long p0Passed = p0.stream().filter(ts -> "passed".equals(ts.status())).count();
                 long executed = sc.stream().filter(ts -> !"not_run".equals(ts.status())).count();
 
-                double scorePct = totalWeight == 0 ? 0.0 : round1(100.0 * passedWeight / totalWeight);
+                boolean p0Ok = p0.isEmpty() || p0Passed == p0.size();
+                boolean scoreOk = totalWeight > 0L && (passedWeight * 100L) >= (90L * totalWeight);
+                boolean shippable = p0Ok && scoreOk && gatesOk;
+
+                double scorePct = totalWeight == 0L ? 0.0 : round1(100.0 * passedWeight / totalWeight);
                 double p0Pct = p0.isEmpty() ? 100.0 : round1(100.0 * p0Passed / p0.size());
-                boolean shippable = p0Pct == 100.0 && scorePct >= 90.0 && gatesOk;
 
                 famReport.add(new VersionScore(
                         "v" + v, sc.size(), (int) executed, p0.size(), p0Pct, scorePct, gatesOk, shippable));
