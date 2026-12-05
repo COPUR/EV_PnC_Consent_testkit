@@ -1,16 +1,25 @@
 package com.evpnc.consent.testkit;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.matching;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import java.io.IOException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -21,7 +30,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Executable EV-J1 user journey test: OIDC sign-in, consent grant + signed receipt,
- * and Plug&amp;Charge decision evaluation against the running local compose stack.
+ * and Plug&amp;Charge decision evaluation against the live compose stack or an in-process
+ * WireMock contract server for offline CI parity.
  */
 class EvJ1ConsentToPncJourneyTest {
 
@@ -29,6 +39,7 @@ class EvJ1ConsentToPncJourneyTest {
     private static final Path FEATURE_PATH = Path.of("features/journeys/ev_j1_consent_to_pnc.feature");
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
+    private static final String DEFAULT_TENANT_ID = "tr-evpnc-emsp-01";
 
     @Test
     void driverGrantsConsentAndPlugAndChargeSessionIsAllowed() throws IOException, InterruptedException {
@@ -42,13 +53,39 @@ class EvJ1ConsentToPncJourneyTest {
                 "mvp", "evpnc", "EV-J1", "p0", "e2e", "smoke", "mvp-v0.1");
         assertThat(scenario.steps()).hasSize(7);
 
-        String oidcUrl = stripTrailingSlash(envOrDefault("CON_OIDC_URL", "http://127.0.0.1:18100"));
-        String registryUrl = stripTrailingSlash(envOrDefault("CON_REGISTRY_URL", "http://127.0.0.1:18101"));
-        String decisionUrl = stripTrailingSlash(envOrDefault("CON_DECISION_URL", "http://127.0.0.1:18100"));
-        String tenantId = envOrDefault("CON_TENANT_ID", "tr-evpnc-emsp-01");
-        String username = envOrDefault("CON_OIDC_USERNAME", "evpnc-operator");
-        String password = envOrDefault("CON_OIDC_PASSWORD", "evpnc-local-pass");
+        if (isLiveJourneyMode()) {
+            String oidcUrl = stripTrailingSlash(envOrDefault("CON_OIDC_URL", "http://127.0.0.1:18100"));
+            String registryUrl = stripTrailingSlash(envOrDefault("CON_REGISTRY_URL", "http://127.0.0.1:18101"));
+            String decisionUrl = stripTrailingSlash(envOrDefault("CON_DECISION_URL", "http://127.0.0.1:18100"));
+            Credentials creds = resolveLiveCredentials();
+            executeEvJ1Journey(
+                    oidcUrl,
+                    registryUrl,
+                    decisionUrl,
+                    creds.username(),
+                    creds.password(),
+                    creds.tenantId());
+            return;
+        }
 
+        WireMockServer server = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        server.start();
+        try {
+            String baseUrl = "http://localhost:" + server.port();
+            stubEvJ1Contract(server, baseUrl);
+            executeEvJ1Journey(baseUrl, baseUrl, baseUrl, "operator", "stub-pass", DEFAULT_TENANT_ID);
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static void executeEvJ1Journey(
+            String oidcUrl,
+            String registryUrl,
+            String decisionUrl,
+            String username,
+            String password,
+            String tenantId) throws IOException, InterruptedException {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
                 .build();
@@ -63,7 +100,7 @@ class EvJ1ConsentToPncJourneyTest {
                 .isEqualTo(401);
 
         // 2. Discover OIDC token endpoint and obtain Bearer JWT for the driver/operator.
-        String jwt = obtainBearerJwt(client, oidcUrl, username, password);
+        String jwt = obtainBearerJwt(client, oidcUrl, username, password, tenantId);
         assertThat(jwt).as("OIDC access token must be a non-blank JWT").isNotBlank();
         assertThat(jwt.split("\\.")).hasSize(3);
 
@@ -83,7 +120,7 @@ class EvJ1ConsentToPncJourneyTest {
         String grantId = grantJson.path("grantId").asText("");
         assertThat(grantId).as("grantId in POST /v1/grants response").isNotBlank();
 
-        // 4. Retrieve signed consent receipt for the grant.
+        // 4. Retrieve signed ES256 consent receipt for the grant.
         HttpRequest receiptRequest = HttpRequest.newBuilder()
                 .uri(URI.create(registryUrl + "/v1/grants/" + grantId + "/receipt"))
                 .timeout(REQUEST_TIMEOUT)
@@ -92,17 +129,13 @@ class EvJ1ConsentToPncJourneyTest {
                 .GET()
                 .build();
         HttpResponse<String> receiptResponse = client.send(receiptRequest, HttpResponse.BodyHandlers.ofString());
-        if (receiptResponse.statusCode() == 200) {
-            JsonNode receiptJson = MAPPER.readTree(receiptResponse.body());
-            assertThat(hasSignedReceipt(receiptJson))
-                    .as("Signed receipt payload must be present in %s", receiptResponse.body())
-                    .isTrue();
-        } else {
-            assertThat(hasSignedReceipt(grantJson))
-                    .as("GET /v1/grants/%s/receipt returned %s and grant response had no signed receipt: %s",
-                            grantId, receiptResponse.statusCode(), grantResponse.body())
-                    .isTrue();
-        }
+        assertThat(receiptResponse.statusCode())
+                .as("GET /v1/grants/%s/receipt must return 200: %s", grantId, receiptResponse.body())
+                .isEqualTo(200);
+        JsonNode receiptJson = MAPPER.readTree(receiptResponse.body());
+        assertThat(hasSignedReceipt(receiptJson))
+                .as("Signed receipt payload must be present in %s", receiptResponse.body())
+                .isTrue();
 
         // 5. Evaluate consent in decision service and assert ALLOW.
         HttpResponse<String> decisionResponse = postJson(
@@ -114,11 +147,103 @@ class EvJ1ConsentToPncJourneyTest {
         assertThat(decisionJson.path("outcome").asText(""))
                 .as("Decision outcome for consented driver")
                 .isEqualTo("ALLOW");
+
+        // 6. Also evaluate via colon alias endpoint /v1/decisions:evaluate and assert ALLOW.
+        HttpResponse<String> aliasResponse = postJson(
+                client, decisionUrl + "/v1/decisions:evaluate", jwt, tenantId, null, evaluatePayload);
+        assertThat(aliasResponse.statusCode())
+                .as("Authenticated POST /v1/decisions:evaluate must return 200: %s", aliasResponse.body())
+                .isEqualTo(200);
+        JsonNode aliasJson = MAPPER.readTree(aliasResponse.body());
+        assertThat(aliasJson.path("outcome").asText(""))
+                .as("Decision outcome on /v1/decisions:evaluate for consented driver")
+                .isEqualTo("ALLOW");
+    }
+
+    private static void stubEvJ1Contract(WireMockServer server, String baseUrl) {
+        String grantId = UUID.randomUUID().toString();
+        String discoveryBody = "{\"issuer\":\"" + baseUrl
+                + "\",\"token_endpoint\":\"" + baseUrl + "/oauth/token\"}";
+        String receiptBody = "{\"schema\":\"ISO/IEC TS 27560\",\"grantId\":\"" + grantId
+                + "\",\"jws\":{\"alg\":\"ES256\",\"signature\":\"stub-es256-signature\"}}";
+
+        server.stubFor(get(urlEqualTo("/.well-known/openid-configuration"))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(discoveryBody)));
+        server.stubFor(post(urlEqualTo("/oauth/token"))
+                .withRequestBody(containing("\"username\":\"operator\""))
+                .withRequestBody(containing("\"password\":\"stub-pass\""))
+                .withRequestBody(containing("\"tenant_id\":\"" + DEFAULT_TENANT_ID + "\""))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"access_token\":\"stub.jwt.token\",\"token_type\":\"Bearer\"}")));
+        server.stubFor(post(urlEqualTo("/v1/grants"))
+                .withHeader("Authorization", matching("Bearer .+"))
+                .withHeader("X-Tenant-Id", equalTo(DEFAULT_TENANT_ID))
+                .withHeader("Idempotency-Key", matching(".+"))
+                .willReturn(aResponse().withStatus(201)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"grantId\":\"" + grantId + "\",\"status\":\"ACTIVE\"}")));
+        server.stubFor(get(urlPathMatching("/v1/grants/.+/receipt"))
+                .withHeader("Authorization", matching("Bearer .+"))
+                .withHeader("X-Tenant-Id", equalTo(DEFAULT_TENANT_ID))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(receiptBody)));
+        server.stubFor(post(urlEqualTo("/v1/decisions/evaluate"))
+                .atPriority(2)
+                .willReturn(aResponse().withStatus(401).withHeader("WWW-Authenticate", "Bearer")));
+        server.stubFor(post(urlEqualTo("/v1/decisions/evaluate"))
+                .atPriority(1)
+                .withHeader("Authorization", matching("Bearer .+"))
+                .withHeader("X-Tenant-Id", equalTo(DEFAULT_TENANT_ID))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"outcome\":\"ALLOW\",\"failClosed\":false}")));
+        server.stubFor(post(urlEqualTo("/v1/decisions:evaluate"))
+                .withHeader("Authorization", matching("Bearer .+"))
+                .withHeader("X-Tenant-Id", equalTo(DEFAULT_TENANT_ID))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"outcome\":\"ALLOW\",\"failClosed\":false}")));
+    }
+
+    private static boolean isLiveJourneyMode() {
+        String liveFlag = System.getenv("CON_LIVE_JOURNEY");
+        if (liveFlag != null && "true".equalsIgnoreCase(liveFlag.trim())) {
+            return true;
+        }
+        return isNonBlank(System.getenv("CON_REGISTRY_URL"))
+                || isNonBlank(System.getenv("CON_DECISION_URL"));
+    }
+
+    private static Credentials resolveLiveCredentials() throws IOException {
+        String envUser = System.getenv("CON_OIDC_USERNAME");
+        String envPass = System.getenv("CON_OIDC_PASSWORD");
+        String authUserFile = System.getenv("AUTH_USER_FILE");
+        boolean hasExplicitEnvCreds = isNonBlank(envUser) || isNonBlank(envPass);
+        if (!hasExplicitEnvCreds && isNonBlank(authUserFile)) {
+            String credJson = Files.readString(Path.of(authUserFile.trim()));
+            JsonNode node = MAPPER.readTree(credJson);
+            String fileUser = nonBlankOrDefault(node.path("username").asText(""), "operator");
+            String filePass = node.path("password").asText("");
+            String fileTenant = nonBlankOrDefault(node.path("tenantId").asText(""), DEFAULT_TENANT_ID);
+            String tenantId = envOrDefault("CON_TENANT_ID", fileTenant);
+            return new Credentials(fileUser, filePass, tenantId);
+        }
+        String username = envOrDefault("CON_OIDC_USERNAME", "operator");
+        String password = envOrDefault("CON_OIDC_PASSWORD", "");
+        String tenantId = envOrDefault("CON_TENANT_ID", DEFAULT_TENANT_ID);
+        return new Credentials(username, password, tenantId);
     }
 
     private static String obtainBearerJwt(
-            HttpClient client, String oidcUrl, String username, String password)
-            throws IOException, InterruptedException {
+            HttpClient client,
+            String oidcUrl,
+            String username,
+            String password,
+            String tenantId) throws IOException, InterruptedException {
         HttpRequest discoveryReq = HttpRequest.newBuilder()
                 .uri(URI.create(oidcUrl + "/.well-known/openid-configuration"))
                 .timeout(REQUEST_TIMEOUT)
@@ -129,33 +254,19 @@ class EvJ1ConsentToPncJourneyTest {
                 .as("GET /.well-known/openid-configuration must return 200: %s", discoveryResp.body())
                 .isEqualTo(200);
         JsonNode discoveryJson = MAPPER.readTree(discoveryResp.body());
-        String tokenEndpoint = discoveryJson.path("token_endpoint").asText("");
-        if (tokenEndpoint.isBlank()) {
-            tokenEndpoint = oidcUrl + "/oauth/token";
-        }
+        String tokenEndpoint = resolveTokenEndpoint(oidcUrl, discoveryJson.path("token_endpoint").asText(""));
 
-        HttpResponse<String> tokenResp;
-        if (tokenEndpoint.endsWith("/api/authenticate")) {
-            String body = MAPPER.writeValueAsString(Map.of("username", username, "password", password));
-            HttpRequest tokenReq = HttpRequest.newBuilder()
-                    .uri(URI.create(tokenEndpoint))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            tokenResp = client.send(tokenReq, HttpResponse.BodyHandlers.ofString());
-        } else {
-            String form = "grant_type=password"
-                    + "&username=" + urlEncode(username)
-                    + "&password=" + urlEncode(password);
-            HttpRequest tokenReq = HttpRequest.newBuilder()
-                    .uri(URI.create(tokenEndpoint))
-                    .timeout(REQUEST_TIMEOUT)
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .POST(HttpRequest.BodyPublishers.ofString(form))
-                    .build();
-            tokenResp = client.send(tokenReq, HttpResponse.BodyHandlers.ofString());
-        }
+        String body = MAPPER.writeValueAsString(Map.of(
+                "username", username,
+                "password", password,
+                "tenant_id", tenantId));
+        HttpRequest tokenReq = HttpRequest.newBuilder()
+                .uri(URI.create(tokenEndpoint))
+                .timeout(REQUEST_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        HttpResponse<String> tokenResp = client.send(tokenReq, HttpResponse.BodyHandlers.ofString());
 
         assertThat(tokenResp.statusCode())
                 .as("Token endpoint %s must return 200: %s", tokenEndpoint, tokenResp.body())
@@ -166,6 +277,16 @@ class EvJ1ConsentToPncJourneyTest {
             accessToken = tokenJson.path("id_token").asText("");
         }
         return accessToken;
+    }
+
+    private static String resolveTokenEndpoint(String oidcUrl, String rawTokenEndpoint) {
+        if (rawTokenEndpoint == null || rawTokenEndpoint.isBlank()) {
+            return oidcUrl + "/oauth/token";
+        }
+        if (rawTokenEndpoint.startsWith("/")) {
+            return oidcUrl + rawTokenEndpoint;
+        }
+        return rawTokenEndpoint;
     }
 
     private static HttpResponse<String> postJson(
@@ -214,18 +335,28 @@ class EvJ1ConsentToPncJourneyTest {
     }
 
     private static boolean hasSignedReceipt(JsonNode json) {
-        return !json.path("jws").asText("").isBlank()
+        return !json.path("jws").path("signature").asText("").isBlank()
                 || !json.path("receiptJws").asText("").isBlank()
+                || !json.path("jws").asText("").isBlank()
                 || !json.path("signedReceipt").asText("").isBlank()
                 || !json.path("signature").asText("").isBlank()
+                || !json.path("receipt").path("jws").path("signature").asText("").isBlank()
                 || !json.path("receipt").path("jws").asText("").isBlank()
                 || !json.path("receipt").path("signature").asText("").isBlank()
                 || !json.path("receipt").asText("").isBlank();
     }
 
+    private static boolean isNonBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String nonBlankOrDefault(String value, String fallback) {
+        return isNonBlank(value) ? value : fallback;
+    }
+
     private static String envOrDefault(String key, String fallback) {
         String value = System.getenv(key);
-        return (value == null || value.isBlank()) ? fallback : value;
+        return isNonBlank(value) ? value : fallback;
     }
 
     private static String stripTrailingSlash(String url) {
@@ -235,7 +366,6 @@ class EvJ1ConsentToPncJourneyTest {
         return url;
     }
 
-    private static String urlEncode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    private record Credentials(String username, String password, String tenantId) {
     }
 }
