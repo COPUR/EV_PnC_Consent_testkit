@@ -1,25 +1,25 @@
 # EV_PnC_Consent_testkit
 
-End-to-end and conformance test suite for the **EV Owners Roaming Consent** platform (`RC-CAT-*`, `RC-GRANT-*`, `RC-REC-*`, `RC-TEN-*`, `RC-GATE-*`, `RC-LEGAL-*`, `RC-SFG-*`, `RC-REV-*`, `RC-RIGHTS-*`, `RC-SRC-*`, `RC-CON-*`, `RC-NFR-*`).
+End-to-end and conformance test suite for the **EV Owners Roaming Consent** platform and **EV PnC MVP Acceptance** (`RC-CAT-*`, `RC-GRANT-*`, `RC-REC-*`, `RC-TEN-*`, `RC-GATE-*`, `RC-LEGAL-*`, `RC-SFG-*`, `RC-REV-*`, `RC-RIGHTS-*`, `RC-SRC-*`, `RC-CON-*`, `RC-NFR-*`, `@mvp @evpnc`).
 
 ## Scope
 
-- **Gherkin Conformance Harness (31 `RC-*` Invariants)**: Java 26 + JUnit 5 `@TestFactory` runner executing 4 Gherkin `.feature` suites under `features/`:
-  - `features/consent_lifecycle.feature` (`RC-CAT-001..003`, `RC-GRANT-001..003`, `RC-REC-001`, `RC-TEN-001..002`)
-  - `features/roaming_decision_gate.feature` (`RC-GATE-001..004`, `RC-LEGAL-001..003`, `RC-SFG-001`, `RC-NFR-001`)
-  - `features/revocation_propagation_sla.feature` (`RC-REV-001..005`, `RC-NFR-002`, `RC-NFR-003`)
-  - `features/data_subject_rights.feature` (`RC-RIGHTS-001..004`, `RC-SRC-001`, `RC-CON-001`)
-- **Contract Parity Verification (`ContractParityTest`)**: Validates alignment with `EV_PnC_Consent_contracts` (`ev.consent.grant-changed.v1`, `ev.consent.grant-event-logged.v1`, `ev.consent.decision-logged.v1`, CloudEvents headers, OpenAPI enums, RFC 9457 `ProblemDetails`, and JSON Schemas).
-- **PDP Load Test (`load/pdp-load.k6.js`)**: k6 arrival-rate ramp from `1,000` to `2,000 req/s` asserting `p(95)<50` ms and `< 1%` error rate against `POST /v1/decisions:evaluate`.
+- **Gherkin Conformance & MVP Acceptance Harness (Single Runner: `GherkinStepExecutor`)**:
+  - 4 roaming consent `.feature` suites (`features/*.feature`, 31 `RC-*` invariants)
+  - 4 verbatim EV PnC MVP `.feature` suites (`features/evpnc/*.feature`, 11 definitions / 13 expanded scenarios; `v0.1` executes the 2 `@p0` journeys end-to-end against Testcontainers **PostgreSQL**, **Kafka**, **Redis**, and **WireMock** and verifies CloudEvents headers `ce_id`, `ce_type`, `traceparent`, `mandateid`)
+- **Contract Parity Verification (`ContractParityTest`)**: Validates alignment with `EV_PnC_Consent_contracts` (`OpenAPI /v1/decisions/evaluate`, `AsyncAPI`, CloudEvents headers, RFC 9457 `ProblemDetails`, JSON Schemas) and `EV_PNC_hub-contracts/specs/*/acceptance`.
+- **Shippability Scorer (`ShippabilityScoreCalculator`)**: ADR-0021 zero-Python compliant scorer producing `build/reports/cucumber/cucumber.json`, `build/reports/score/score.md`, and `build/reports/score/score.json`.
+- **PDP Load Test (`load/pdp-load.k6.js`)**: k6 arrival-rate ramp (`1,000` to `2,000 req/s`, `p(95)<50 ms`).
 
 ## Tech Stack
 
-- Java 26 (`JavaLanguageVersion.of(26)`), Gradle `9.8.2`, JUnit 5, AssertJ, Checkstyle (`maxWarnings = 0`), k6, zero Kotlin (`ADR-0012 rev 0.4`).
+- Java 26 (`JavaLanguageVersion.of(26)`), Gradle `9.8.2`, JUnit 5, Testcontainers (`PostgreSQL`, `Kafka`, `Redis`), WireMock, Checkstyle (`maxWarnings = 0`), JaCoCo (`>= 85%` `LINE` gate), k6, zero Kotlin / zero Python (`ADR-0012` / `ADR-0021`).
 
-## Run Conformance and Load Tests
+## Run Conformance, Acceptance, and Score
 
 ```bash
 ./gradlew clean check --no-daemon
+./gradlew score --no-daemon
 k6 run -e PDP_BASE_URL=http://localhost:8080 load/pdp-load.k6.js
 ```
 

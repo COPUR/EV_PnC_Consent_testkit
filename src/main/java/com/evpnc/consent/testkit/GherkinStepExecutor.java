@@ -3,17 +3,20 @@ package com.evpnc.consent.testkit;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Executes Gherkin scenario steps from {@code features/*.feature} against {@link ConsentConformanceEngine}.
+ * Executes Gherkin scenario steps from {@code features/*.feature} against {@link ConsentConformanceEngine}
+ * and {@code features/evpnc/*.feature} against {@link EvPncAcceptanceStack}.
  */
 public class GherkinStepExecutor {
 
     private final ConsentConformanceEngine engine = new ConsentConformanceEngine();
+    private EvPncAcceptanceStack acceptanceStack;
     private String lastTenant = "tr-evpnc-emsp-01";
     private String lastDriver = "drv_alpha_001";
     private String lastHub = "hubject";
@@ -316,8 +319,71 @@ public class GherkinStepExecutor {
             assertTrue(contractTopics.size() == 3, "Expected 3 core consent topics");
             return;
         }
+        if ((m = match("^the \"([^\"]+)\" acceptance stack is running in Testcontainers$", step)) != null) {
+            if (!"EVPNC".equals(m.group(1))) {
+                throw new IllegalArgumentException("Unsupported acceptance stack: " + m.group(1));
+            }
+            acceptanceStack = EvPncAcceptanceStack.startAndReset();
+            return;
+        }
+        if ((m = match("^driver \"([^\"]+)\" has contract \"([^\"]+)\" with eMAID \"([^\"]+)\"$", step)) != null) {
+            requireStack().registerDriverContract(m.group(1), m.group(2), m.group(3));
+            return;
+        }
+        if ((m = match("^driver \"([^\"]+)\" grants consent for purpose \"([^\"]+)\"$", step)) != null) {
+            requireStack().grantConsent(m.group(1), m.group(2));
+            return;
+        }
+        if ((m = match("^driver \"([^\"]+)\" has a wallet spend cap of \"([^\"]+)\" TRY per day$", step)) != null) {
+            requireStack().setWalletSpendCap(m.group(1), m.group(2));
+            return;
+        }
+        if ((m = match("^roaming partners \"([^\"]+)\" are subscribed to consent changes$", step)) != null) {
+            List<String> partners = Arrays.stream(m.group(1).split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .toList();
+            requireStack().subscribeRoamingPartners(partners);
+            return;
+        }
+        if ((m = match("^the charge point requests real-time authorisation for eMAID \"([^\"]+)\"$", step))
+                != null) {
+            requireStack().requestRealtimeAuthorisation(m.group(1));
+            return;
+        }
+        if ((m = match("^the session ends with a CDR of ([0-9.]+) kWh costing \"([^\"]+)\" TRY$", step)) != null) {
+            requireStack().settleCdrAndIssueInvoice(m.group(1), m.group(2));
+            return;
+        }
+        if ((m = match("^the authorisation decision is \"([^\"]+)\"$", step)) != null) {
+            assertEquals(m.group(1), requireStack().lastDecisionOutcome(), "Authorisation decision");
+            return;
+        }
+        if ((m = match("^an event \"([^\"]+)\" is published with CloudEvents headers$", step)) != null) {
+            requireStack().assertEventWithCloudEventsHeaders(m.group(1));
+            return;
+        }
+        if ((m = match("^the event \"([^\"]+)\" carries \"([^\"]+)\" = \"([^\"]+)\"$", step)) != null) {
+            requireStack().assertEventField(m.group(1), m.group(2), m.group(3));
+            return;
+        }
+        if (step.equals("an e-Arsiv invoice is issued for the session")) {
+            requireStack().assertInvoiceIssued();
+            return;
+        }
+        if (step.equals("a signed consent receipt is available for the grant")) {
+            requireStack().assertSignedGrantReceiptAvailable();
+            return;
+        }
 
         throw new IllegalStateException("Unhandled Gherkin step: " + step);
+    }
+
+    private EvPncAcceptanceStack requireStack() {
+        if (acceptanceStack == null) {
+            throw new IllegalStateException("EVPNC acceptance stack has not been started in Background");
+        }
+        return acceptanceStack;
     }
 
     private static Matcher match(String regex, String input) {
