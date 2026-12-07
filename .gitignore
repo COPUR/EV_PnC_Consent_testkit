@@ -113,10 +113,6 @@ Thumbs.db
 *.log
 .cache/
 .runtime/
-.env
-.env.*
-!.env.example
-!.env.*.example
 auditor-report.json
 # <<< COMPILE & RUNTIME ARTIFACTS GUARDRAILS <<<
 
@@ -126,8 +122,12 @@ external/
 # >>> SECRETS & LOCAL ARTIFACTS HARDENING >>>
 # Secrets, credentials, and local artifacts. Do not commit these.
 
-# Environment and token files
+# Environment and token files (ignore first, then re-include examples)
+.env
+.env.*
+!.env.example
 !.env.sample
+!.env.*.example
 tokens.env
 
 # Key material (public example certs can be negated if tracked)
@@ -171,7 +171,5 @@ service-account*.json
 # Logs and temp
 logs/
 tmp/
-
-# OS / IDE (keep shared VS Code files that are already tracked)
 
 # <<< SECRETS & LOCAL ARTIFACTS HARDENING <<<
