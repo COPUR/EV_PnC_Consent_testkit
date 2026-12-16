@@ -27,6 +27,12 @@ k6 run -e PDP_BASE_URL=http://localhost:8080 -e PDP_BEARER_TOKEN="$PDP_BEARER_TO
 
 Owning squad: **CON Consent** (`consent-agent`, Kaneo board `CON`) · QA · Visibility: public · Wave 1.
 
+## DORA Baseline
+
+- First merged PR: `#2` (`2026-10-27T20:44:16Z`, `Add CI auditor workflow and .gitleaks.toml`)
+- Latest merged PR recorded at baseline: `#13` (`2026-12-16T02:16:22Z`, `CON-50`)
+- Merged PR count: `8` over `49.23` days (`1.14` merges/week; first PR lead time `34.12h`, median lead time `0.66h`)
+
 ## License
 
 Apache-2.0
