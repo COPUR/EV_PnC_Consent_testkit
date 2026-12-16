@@ -107,11 +107,9 @@ jobs:
           export DATABASE_URL=""
           export REDIS_URL=""
           cd external/EV_PnC_Consent_decision
-          ./gradlew --no-daemon bootJar
-          JAR_PATH="$(find build/libs -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)"
-          nohup java -jar "$JAR_PATH" > "$RUNNER_TEMP/decision.log" 2>&1 &
+          nohup ./gradlew --no-daemon bootRun > "$RUNNER_TEMP/decision.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/decision.pid"
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:18080/actuator/health/readiness >/dev/null 2>&1; then
               echo "decision target ready"
               exit 0
@@ -134,5 +132,7 @@ jobs:
         if: always() && inputs.target_url == ''
         run: |
           if [ -f "$RUNNER_TEMP/decision.pid" ]; then
-            kill "$(cat "$RUNNER_TEMP/decision.pid")" 2>/dev/null || true
+            DECISION_PID="$(cat "$RUNNER_TEMP/decision.pid")"
+            pkill -P "$DECISION_PID" 2>/dev/null || true
+            kill "$DECISION_PID" 2>/dev/null || true
           fi
