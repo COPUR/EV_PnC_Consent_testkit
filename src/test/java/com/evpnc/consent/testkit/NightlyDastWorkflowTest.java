@@ -32,6 +32,10 @@ class NightlyDastWorkflowTest {
         assertThat(yaml).contains("aquasecurity/trivy-action@");
         assertThat(yaml).contains("zaproxy/action-baseline@");
         assertThat(yaml).contains(".zap/rules.tsv");
+        assertThat(yaml).contains("java-version: \"25\"");
+        assertThat(yaml).contains("vars.CI_RUNNER_LABELS");
+        assertThat(yaml).doesNotContain("java-version: \"26\"");
+        assertThat(yaml).doesNotContain("runs-on: ubuntu-latest");
         assertThat(yaml).doesNotContain(":latest");
         assertThat(yaml).doesNotContain(":stable");
         assertThat(yaml).doesNotContain("python3");
