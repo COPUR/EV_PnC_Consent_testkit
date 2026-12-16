@@ -93,7 +93,15 @@ class ContractParityTest {
         Path k6Script = Path.of("load/pdp-load.k6.js");
         assertThat(Files.isRegularFile(k6Script)).isTrue();
         String k6Content = Files.readString(k6Script, StandardCharsets.UTF_8);
-        assertThat(k6Content).contains("1000", "2000", "p(95)<50", "/v1/decisions:evaluate");
+        assertThat(k6Content).contains(
+                "ramping-arrival-rate",
+                "1000",
+                "2000",
+                "p(95)<50",
+                "p(95)<=50",
+                "/v1/decisions/evaluate",
+                "Authorization",
+                "Bearer ${bearerToken}");
         assertThat(InvariantRegistry.REQUIRED_SET).hasSize(31);
 
         Optional<Path> hubContractsRoot = resolveHubContractsRepo();
@@ -104,6 +112,35 @@ class ContractParityTest {
             assertThat(Files.isRegularFile(
                     specs.resolve("gireve/acceptance/pncp-contract-certificate.feature"))).isTrue();
         }
+    }
+
+    @Test
+    void verifiesPdpLoadScriptAuthRampAndSloThresholds() throws IOException {
+        Path k6Script = Path.of("load/pdp-load.k6.js");
+        assertThat(Files.isRegularFile(k6Script)).isTrue();
+        String k6Content = Files.readString(k6Script, StandardCharsets.UTF_8);
+
+        // Bearer JWT authentication (direct env token or OIDC setup) without hardcoded credentials.
+        assertThat(k6Content).contains(
+                "export function setup()",
+                "PDP_BEARER_TOKEN",
+                "OIDC_TOKEN_URL",
+                "OIDC_ISSUER_URL",
+                "Authorization",
+                "Bearer ${bearerToken}",
+                "X-Tenant-Id");
+        assertThat(k6Content).doesNotContain("eyJ");
+
+        // Arrival-rate ramp >= 1,000 rps and p95 <= 50 ms latency + error thresholds.
+        assertThat(k6Content).contains(
+                "ramping-arrival-rate",
+                "1000",
+                "2000",
+                "p(95)<50",
+                "p(95)<=50",
+                "http_reqs{endpoint:pdp_evaluate}",
+                "http_req_failed",
+                "/v1/decisions/evaluate");
     }
 
     @Test

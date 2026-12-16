@@ -9,7 +9,7 @@ End-to-end and conformance test suite for the **EV Owners Roaming Consent** plat
   - 6 verbatim EV PnC v1.1 + TOGAF ADM Iteration 1 `.feature` suites (`features/evpnc/*.feature` + `features/evpnc/adm/*.feature`, 25 expanded scenarios; `v0.1` executes the 2 `@p0` journeys end-to-end against digest-pinned Testcontainers **PostgreSQL**, **Kafka**, **Redis**, and **WireMock** asserting CloudEvents headers `ce_id`, `ce_type`, `traceparent`, `mandateid`, plus the `@adm-g @p1 @mvp-v0.1` contract check while freezing `v0.2+` / non-`v0.1` ADM phases)
 - **Contract Parity & Gherkin Quality Verification (`ContractParityTest`, `GherkinQualityAnalyzer`)**: Validates alignment with `EV_PnC_Consent_contracts` (`OpenAPI /v1/decisions/evaluate`, `AsyncAPI`, CloudEvents headers, RFC 9457 `ProblemDetails`, JSON Schemas), `EV_PnC_Consent_decision` (`@adm-g` contract verification), and `EV_PNC_hub-contracts/specs/*/acceptance`.
 - **Shippability Scorer (`ShippabilityScoreCalculator`)**: ADR-0021 zero-Python compliant scorer supporting `--by-phase` TOGAF ADM phase reporting and producing `build/reports/cucumber/cucumber.json`, `build/reports/score/score.md`, and `build/reports/score/score.json`. Reference v1.1 docs live under `docs/gherkin/`.
-- **PDP Load Test (`load/pdp-load.k6.js`)**: k6 arrival-rate ramp (`1,000` to `2,000 req/s`, `p(95)<50 ms`).
+- **PDP Load Test (`load/pdp-load.k6.js`)**: k6 arrival-rate ramp (`1,000` to `2,000 req/s`, `p(95) <= 50 ms`, `Bearer` JWT via `PDP_BEARER_TOKEN` or OIDC token acquisition, targeting `/v1/decisions/evaluate`).
 
 ## Tech Stack
 
@@ -20,7 +20,7 @@ End-to-end and conformance test suite for the **EV Owners Roaming Consent** plat
 ```bash
 ./gradlew clean check --no-daemon
 ./gradlew score --no-daemon
-k6 run -e PDP_BASE_URL=http://localhost:8080 load/pdp-load.k6.js
+k6 run -e PDP_BASE_URL=http://localhost:8080 -e PDP_BEARER_TOKEN="$PDP_BEARER_TOKEN" load/pdp-load.k6.js
 ```
 
 ## Ownership
