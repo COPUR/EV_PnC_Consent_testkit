@@ -10,6 +10,7 @@ End-to-end and conformance test suite for the **EV Owners Roaming Consent** plat
 - **Contract Parity & Gherkin Quality Verification (`ContractParityTest`, `GherkinQualityAnalyzer`)**: Validates alignment with `EV_PnC_Consent_contracts` (`OpenAPI /v1/decisions/evaluate`, `AsyncAPI`, CloudEvents headers, RFC 9457 `ProblemDetails`, JSON Schemas), `EV_PnC_Consent_decision` (`@adm-g` contract verification), and `EV_PNC_hub-contracts/specs/*/acceptance`.
 - **Shippability Scorer (`ShippabilityScoreCalculator`)**: ADR-0021 zero-Python compliant scorer supporting `--by-phase` TOGAF ADM phase reporting and producing `build/reports/cucumber/cucumber.json`, `build/reports/score/score.md`, and `build/reports/score/score.json`. Reference v1.1 docs live under `docs/gherkin/`.
 - **PDP Load Test (`load/pdp-load.k6.js`)**: k6 arrival-rate ramp (`1,000` to `2,000 req/s`, `p(95) <= 50 ms`, `Bearer` JWT via `PDP_BEARER_TOKEN` or OIDC token acquisition, targeting `/v1/decisions/evaluate`).
+- **Live Ephemeral Namespace E2E (`EphemeralNamespaceConfig`, `LiveEphemeralE2eRunner`, `k8s/ephemeral-e2e-job.yaml`)**: Runs CON-33 (TK-5) conformance scenarios against deployed `registry`, `decision`, Kafka, and `EV_PNC_simulator` hub mocks in an ephemeral Kubernetes staging namespace (`con-e2e-*` / `evpnc-e2e-*`), failing closed on non-ephemeral or unhealthy targets.
 
 ## Tech Stack
 
