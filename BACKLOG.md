@@ -7,5 +7,5 @@
 - [x] **TK-4 (CI & Repo Hygiene)**: Added SHA-pinned `.github/workflows/ci.yml`, pinned `auditor.yml`, `CODEOWNERS`, `CLAUDE.md`, Checkstyle (`maxWarnings = 0`), and `.gitignore` guardrails.
 
 ## Next Waves (Wave 2–3)
-- [ ] **TK-5 (Live Ephemeral Namespace E2E)**: Run Gherkin conformance scenarios against deployed `registry`, `decision`, Kafka, and `EV_PNC_simulator` hub mocks in Kubernetes staging.
+- [x] **TK-5 (Live Ephemeral Namespace E2E)**: Run Gherkin conformance scenarios against deployed `registry`, `decision`, Kafka, and `EV_PNC_simulator` hub mocks in Kubernetes staging (`EphemeralNamespaceConfig`, `LiveEphemeralE2eRunner`, `k8s/ephemeral-e2e-job.yaml`, `.github/workflows/ephemeral-k8s-e2e.yml`).
 - [ ] **TK-6 (DAST & Dependency Scan)**: Integrate OWASP ZAP baseline scan in nightly CI pipeline.

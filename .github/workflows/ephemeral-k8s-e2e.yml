@@ -1,0 +1,78 @@
+name: ephemeral-k8s-e2e
+
+# CON-33 (TK-5): Run Gherkin conformance scenarios against deployed registry, decision,
+# Kafka, and EV_PNC_simulator hub mocks in an ephemeral Kubernetes staging namespace.
+on:
+  workflow_dispatch:
+    inputs:
+      namespace_suffix:
+        description: "Ephemeral namespace suffix (creates con-e2e-<suffix>)"
+        required: false
+        default: ""
+      registry_url:
+        description: "Deployed consent-registry base URL inside staging namespace"
+        required: false
+        default: ""
+      decision_url:
+        description: "Deployed consent-decision base URL inside staging namespace"
+        required: false
+        default: ""
+      kafka_bootstrap_servers:
+        description: "Kafka bootstrap servers (host:port)"
+        required: false
+        default: ""
+      simulator_hubject_url:
+        description: "EV_PNC_simulator Hubject mock base URL"
+        required: false
+        default: ""
+      simulator_gireve_url:
+        description: "EV_PNC_simulator GIREVE mock base URL"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ephemeral-k8s-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ephemeral-namespace-e2e:
+    name: live ephemeral namespace e2e
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 25
+    env:
+      E2E_K8S_NAMESPACE: con-e2e-${{ inputs.namespace_suffix != '' && inputs.namespace_suffix || github.run_id }}
+      E2E_REGISTRY_URL: ${{ inputs.registry_url }}
+      E2E_DECISION_URL: ${{ inputs.decision_url }}
+      E2E_KAFKA_BOOTSTRAP_SERVERS: ${{ inputs.kafka_bootstrap_servers }}
+      E2E_SIMULATOR_HUBJECT_URL: ${{ inputs.simulator_hubject_url }}
+      E2E_SIMULATOR_GIREVE_URL: ${{ inputs.simulator_gireve_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Provision ephemeral Kubernetes staging namespace
+        if: ${{ inputs.registry_url != '' }}
+        run: |
+          kubectl create namespace "$E2E_K8S_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl label namespace "$E2E_K8S_NAMESPACE" evpnc.io/ephemeral=true --overwrite
+      - name: Run CON-33 live ephemeral namespace E2E conformance suite
+        run: ./gradlew test --tests com.evpnc.consent.testkit.LiveEphemeralNamespaceE2eTest --no-daemon
+      - name: Upload E2E test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ephemeral-k8s-e2e-reports
+          path: build/test-results/test/TEST-*.xml
+          if-no-files-found: ignore
+      - name: Tear down ephemeral Kubernetes staging namespace
+        if: always() && inputs.registry_url != ''
+        run: |
+          kubectl delete namespace "$E2E_K8S_NAMESPACE" --ignore-not-found=true --wait=false

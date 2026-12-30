@@ -1,0 +1,95 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: consent-testkit-ephemeral-e2e
+  labels:
+    app.kubernetes.io/name: consent-testkit
+    app.kubernetes.io/component: e2e-conformance
+    app.kubernetes.io/part-of: ev-pnc-consent
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: consent-testkit
+        app.kubernetes.io/component: e2e-conformance
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: testkit-e2e
+          image: ghcr.io/copur/ev-pnc-consent-testkit:0.1.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - "./gradlew"
+            - "test"
+            - "--tests"
+            - "com.evpnc.consent.testkit.LiveEphemeralNamespaceE2eTest"
+            - "--no-daemon"
+          env:
+            - name: E2E_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: E2E_REGISTRY_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: registry_url
+            - name: E2E_DECISION_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: decision_url
+            - name: E2E_KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: kafka_bootstrap_servers
+            - name: E2E_SIMULATOR_HUBJECT_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: simulator_hubject_url
+            - name: E2E_SIMULATOR_GIREVE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: simulator_gireve_url
+            - name: E2E_TENANT_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: consent-e2e-config
+                  key: tenant_id
+            - name: E2E_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: consent-e2e-credentials
+                  key: bearer_token
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: tmp-work
+              mountPath: /tmp
+      volumes:
+        - name: tmp-work
+          emptyDir: {}
